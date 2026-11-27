@@ -1127,6 +1127,38 @@ class TestCERBugFixesAndInvariants(unittest.TestCase):
         )
         self.assertFalse(pm_none.parseable)
 
+    def test_tacet_empty_part_oracle_symmetry(self) -> None:
+        """Oracle self-scoring on a score with an all-rest tacet part must remain exact (wFPP=0)."""
+        tacet_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<score-partwise version="3.1">\n'
+            '  <part-list>\n'
+            '    <score-part id="P1"><part-name>Tacet</part-name></score-part>\n'
+            '    <score-part id="P2"><part-name>Melody</part-name></score-part>\n'
+            '  </part-list>\n'
+            '  <part id="P1">\n'
+            '    <measure number="1"><attributes><divisions>1</divisions>'
+            '<time><beats>4</beats><beat-type>4</beat-type></time>'
+            '<clef><sign>G</sign><line>2</line></clef></attributes>'
+            '<note><rest/><duration>4</duration><voice>1</voice></note></measure>\n'
+            '  </part>\n'
+            '  <part id="P2">\n'
+            '    <measure number="1"><attributes><divisions>1</divisions>'
+            '<time><beats>4</beats><beat-type>4</beat-type></time>'
+            '<clef><sign>G</sign><line>2</line></clef></attributes>'
+            + _note_xml("C", 5, 4)
+            + "</measure>\n"
+            "  </part>\n"
+            "</score-partwise>\n"
+        )
+        pm = score_musicxml_pair(
+            tacet_xml, tacet_xml, page_id="p_tacet", work_id="w_tacet", domain="CDR"
+        )
+        self.assertAlmostEqual(pm.s_note, 1.0)
+        self.assertAlmostEqual(pm.s_struct, 1.0)
+        self.assertAlmostEqual(pm.wfpp, 0.0)
+        self.assertEqual(pm.m_pred, pm.m_gt)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1917,8 +1917,12 @@ def _align_parts_and_measures(
 def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     """Run full 2-stage hierarchical alignment and compute all 4 OMR-NS axes."""
     gt_eff = _prune_empty_gt_parts(gt)
+    # Symmetrically prune all-rest tacet parts from pred ONLY when GT itself had
+    # tacet empty parts pruned, preserving Oracle GT self-score identity and
+    # avoiding false penalties on systems that faithfully emit drawn tacet staves.
+    pred_eff = _prune_empty_gt_parts(pred) if len(gt_eff.parts) < len(gt.parts) else pred
     alignment, part_match_map = _align_parts_and_measures(
-        pred.measures, gt_eff.measures, gap_penalty=0.25
+        pred_eff.measures, gt_eff.measures, gap_penalty=0.25
     )
 
     gt_part_lengths: dict[str, int] = Counter(m.part_id for m in gt_eff.measures)
@@ -1956,7 +1960,7 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     err_halluc = 0.0
 
     for p_idx, g_idx in alignment:
-        mp = pred.measures[p_idx] if p_idx is not None else None
+        mp = pred_eff.measures[p_idx] if p_idx is not None else None
         mg = gt_eff.measures[g_idx] if g_idx is not None else None
 
         if mg is None and mp is not None:
@@ -2239,15 +2243,15 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         )
         total_wfpp += compute_effective_measure_cost(raw_edit_cost, m_tc)
 
-    n_pred = pred.total_notes
+    n_pred = pred_eff.total_notes
     n_gt = gt_eff.total_notes
-    m_pred = pred.total_measures
+    m_pred = pred_eff.total_measures
     m_gt = gt_eff.total_measures
 
     f1_t1a = _f1_from_counts(matched_t1a, n_pred, n_gt)
     f1_t1b = _f1_from_counts(matched_t1b, n_pred, n_gt)
     f1_t1c = _f1_from_counts(matched_t1c, n_pred, n_gt)
-    total_pred_rests = sum(len(m.rests) for m in pred.measures)
+    total_pred_rests = sum(len(m.rests) for m in pred_eff.measures)
     total_gt_rests = sum(len(m.rests) for m in gt_eff.measures)
     f1_rest = _f1_from_counts(matched_rests, total_pred_rests, total_gt_rests)
 
@@ -2285,7 +2289,7 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     for p_i, g_i in alignment:
         if p_i is None or g_i is None:
             continue
-        mp = pred.measures[p_i]
+        mp = pred_eff.measures[p_i]
         mg = gt_eff.measures[g_i]
         g_ctx = next(iter(mg.contexts.values()), CERContext())
         g_nom = Fraction(g_ctx.time_num, g_ctx.time_den)
@@ -2340,7 +2344,7 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
                 k_dropped += 1
 
     rep_loop = _has_repetition_loop(
-        pred.measures,
+        pred_eff.measures,
         gt_eff.measures,
         alignment=alignment,
         part_match_map=part_match_map,
@@ -2420,7 +2424,8 @@ def score_musicxml_pair(
     latency_s: float | None = None,
 ) -> PageMetrics:
     """End-to-end MusicXML pair scorer producing a PageMetrics for build_report()."""
-    gt_score = _prune_empty_gt_parts(parse_musicxml(gt_xml))
+    raw_gt = parse_musicxml(gt_xml)
+    gt_score = _prune_empty_gt_parts(raw_gt)
     gt_tc = sum(_measure_transcribe_cost(m) for m in gt_score.measures)
 
     try:
@@ -2455,7 +2460,7 @@ def score_musicxml_pair(
             latency_s=latency_s,
         )
 
-    res = align_and_score_cer(pred_score, gt_score)
+    res = align_and_score_cer(pred_score, raw_gt)
     return PageMetrics(
         page_id=page_id,
         work_id=work_id,

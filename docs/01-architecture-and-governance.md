@@ -120,6 +120,7 @@ Full container execution details are specified in [`docs/06-submission-and-harne
 ### 5.4 Versioning & Anti-Saturation Governance
 
 - Strict semantic versioning (`v1.0` frozen; GT errata only increment `v1.0.x` with full changelog and automatic historical re-scoring).
+- **Pre-`v1.0` Pilot GT-Hygiene Errata (`v0.1` → `v0.2`):** Frozen `v0.1` pilot manifests are never mutated in place. In `v0.2`, four historical manuscript works (`8/28` `HWM` pages) failing post-release ground-truth verification (three wrong-work/edition pairings and one 2-staff vs. 3-staff layout mismatch) are cleanly excluded with an explicit `audit_exclusions` log, yielding a 117-page verified-clean pilot pack (`31 CDR + 31 ALS + 31 RWP + 20 HWM + 4 negative controls`) with native `optics_codec.codec` and `provenance.source_type` populated on every record (`0` `validate_manifest` errors without backfill).
 - **Mandatory Escalation Trigger:** Once any verified system exceeds **92.0 `NS`** on `test-v1` (or `> 95%` across `T0`–`T3`), `v2.0` is triggered, retiring saturated `T0` weight into expanded `T4`–`T5` slices.
 
 ---
