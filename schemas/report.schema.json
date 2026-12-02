@@ -122,7 +122,9 @@
             "s_note": { "type": "number", "minimum": 0, "maximum": 1 },
             "s_struct": { "type": "number", "minimum": 0, "maximum": 1 },
             "s_expr": { "type": "number", "minimum": 0, "maximum": 1 },
-            "s_play": { "type": "number", "minimum": 0, "maximum": 1 }
+            "s_play": { "type": "number", "minimum": 0, "maximum": 1 },
+            "s_expr_music": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "s_expr_text": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
           }
         },
         "human_utility": {
@@ -234,6 +236,9 @@
       "properties": {
         "n_pages": { "type": "integer", "minimum": 0 },
         "nc_fp": { "type": "integer", "minimum": 0 },
+        "nc_total_fp": { "type": "integer", "minimum": 0 },
+        "nc_minor_fp_pages": { "type": "integer", "minimum": 0 },
+        "nc_runaway_fp_pages": { "type": "integer", "minimum": 0 },
         "nmhr": { "type": "number", "minimum": 0, "maximum": 1 },
         "nc_pass": { "type": "boolean" },
         "ns_nc": { "type": "number", "minimum": 0, "maximum": 100 }

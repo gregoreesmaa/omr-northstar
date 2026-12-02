@@ -318,6 +318,9 @@ class CERAlignmentResult:
     has_repetition_loop: bool
     measure_alignment: tuple[tuple[int | None, int | None], ...]
     error_buckets: dict[str, float] = field(default_factory=dict)
+    s_expr_music: float = 1.0
+    s_expr_text: float = 1.0
+    f1_volta: float = 1.0
 
 
 def _split_multistaff_part(
@@ -849,7 +852,7 @@ def parse_musicxml(xml_str: str) -> CERScore:
                                         CERDirection("rehearsal", r_txt, dir_staff, dir_onset)
                                     )
                             elif dt_tag == "words":
-                                w_txt = _nfc((dt_child.text or "").strip())
+                                w_txt = _nfc(" ".join((dt_child.text or "").split()))
                                 if w_txt:
                                     directions.append(
                                         CERDirection("words", w_txt, dir_staff, dir_onset)
@@ -858,6 +861,15 @@ def parse_musicxml(xml_str: str) -> CERScore:
                 elif tag == "harmony":
                     h_staff = max(1, _parse_int(_child_text(child, "staff", "1"), 1))
                     part_max_staff = max(part_max_staff, h_staff)
+                    h_offset_txt = _child_text(child, "offset")
+                    h_onset = _snap_rational(cursor)
+                    if h_offset_txt and divisions > 0:
+                        h_onset = _snap_rational(
+                            max(
+                                Fraction(0),
+                                cursor + _parse_fraction(h_offset_txt) / (4 * divisions),
+                            )
+                        )
                     root_el = _find_child(child, "root")
                     root_step = _nfc(_child_text(root_el, "root-step")) if root_el is not None else ""
                     root_alt_raw = _child_text(root_el, "root-alter") if root_el is not None else ""
@@ -870,7 +882,7 @@ def parse_musicxml(xml_str: str) -> CERScore:
                     if root_step:
                         h_val = f"{root_step}{root_alt}:{kind_txt}"
                         directions.append(
-                            CERDirection("harmony", h_val, h_staff, _snap_rational(cursor))
+                            CERDirection("harmony", h_val, h_staff, h_onset)
                         )
 
                 elif tag == "note":
@@ -1689,7 +1701,7 @@ def _has_repetition_loop(
             gt_has_ostinato = _has_any_triple(g_sigs, n_gram)
             runaway_len = (
                 gt_part_len > 0
-                and len(p_sigs) > max(gt_part_len + 1, int(1.15 * gt_part_len))
+                and len(p_sigs) > max(gt_part_len + 1, int(1.25 * gt_part_len))
             )
 
             for i in range(len(p_sigs) - 3 * n_gram + 1):
@@ -1723,7 +1735,7 @@ def _has_repetition_loop(
                 # Candidate loop not verbatim in GT: distinguish genuine ostinato from loop
                 span_len = 3 * n_gram
                 no_measure_inflation = gt_part_len > 0 and len(p_sigs) <= max(
-                    gt_part_len, int(1.15 * gt_part_len)
+                    gt_part_len, int(1.25 * gt_part_len)
                 )
 
                 aligned_count = 0
@@ -1917,10 +1929,11 @@ def _align_parts_and_measures(
 def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     """Run full 2-stage hierarchical alignment and compute all 4 OMR-NS axes."""
     gt_eff = _prune_empty_gt_parts(gt)
-    # Symmetrically prune all-rest tacet parts from pred ONLY when GT itself had
-    # tacet empty parts pruned, preserving Oracle GT self-score identity and
-    # avoiding false penalties on systems that faithfully emit drawn tacet staves.
-    pred_eff = _prune_empty_gt_parts(pred) if len(gt_eff.parts) < len(gt.parts) else pred
+    # Symmetrically prune all-rest tacet parts from pred whenever GT has notes,
+    # matching _prune_empty_gt_parts so rest-only tacet staves do not inflate
+    # m_pred or trigger false structural_collapse (negative-control & tacet GT
+    # pages with gt_eff.total_notes == 0 keep pred unpruned).
+    pred_eff = _prune_empty_gt_parts(pred) if gt_eff.total_notes > 0 else pred
     alignment, part_match_map = _align_parts_and_measures(
         pred_eff.measures, gt_eff.measures, gap_penalty=0.25
     )
@@ -1938,6 +1951,9 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     measure_ctx_mismatches = 0
     bsvr_valid = 0
     bsvr_total = 0
+    volta_matched = 0
+    volta_pred = 0
+    volta_gt = 0
 
     # Expressive layer counters: (matched, n_pred, n_gt)
     expr_counts: dict[str, list[int]] = {
@@ -1965,6 +1981,8 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
 
         if mg is None and mp is not None:
             # Extra hallucinated predicted measure
+            if mp.volta is not None:
+                volta_pred += 1
             v_m, t_m = _measure_bsvr_counts(mp, None)
             bsvr_valid += v_m
             bsvr_total += t_m
@@ -1986,6 +2004,8 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
 
         if mg is not None and mp is None:
             # Missing GT measure
+            if mg.volta is not None:
+                volta_gt += 1
             m_tc = _measure_transcribe_cost(mg)
             total_transcribe += m_tc
             total_wfpp += compute_effective_measure_cost(5.0 + m_tc, m_tc)
@@ -2009,6 +2029,12 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         total_transcribe += m_tc
 
         # Barline match
+        if mp.volta is not None:
+            volta_pred += 1
+        if mg.volta is not None:
+            volta_gt += 1
+        if mp.volta is not None and mp.volta == mg.volta:
+            volta_matched += 1
         bar_ok = (
             mp.barline_left == mg.barline_left and mp.barline_right == mg.barline_right
         )
@@ -2257,6 +2283,7 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
 
     mer = (exact_measures / m_gt) if m_gt > 0 else (1.0 if m_pred == 0 else 0.0)
     f1_bar = _f1_from_counts(matched_barlines, m_pred, m_gt)
+    f1_volta = _f1_from_counts(volta_matched, volta_pred, volta_gt)
     bsvr = (bsvr_valid / bsvr_total) if bsvr_total > 0 else 1.0
     a_state = (ctx_matched / ctx_total) if ctx_total > 0 else (1.0 if n_gt == 0 and n_pred == 0 else 0.0)
 
@@ -2264,16 +2291,26 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     struct_w = 0.25 + 0.20 + 0.15 + 0.20
     s_struct = (0.25 * mer + 0.20 * f1_bar + 0.15 * bsvr + 0.20 * a_state) / struct_w
 
-    # S_expr: macro-average F1 over active expressive layers
-    active_expr_f1s: list[float] = []
-    for matched_e, np_e, ng_e in expr_counts.values():
+    # S_expr: macro-average F1 over active expressive layers, plus music-vs-text split
+    layer_f1s: dict[str, float] = {}
+    for layer_name, (matched_e, np_e, ng_e) in expr_counts.items():
         if np_e > 0 or ng_e > 0:
-            active_expr_f1s.append(_f1_from_counts(matched_e, np_e, ng_e))
+            layer_f1s[layer_name] = _f1_from_counts(matched_e, np_e, ng_e)
+    active_expr_f1s = list(layer_f1s.values())
     s_expr = (
         sum(active_expr_f1s) / len(active_expr_f1s)
         if active_expr_f1s
         else 1.0
     )
+    music_expr_f1s = [
+        layer_f1s[k] for k in ("tie_slur", "ctx", "dyn", "art") if k in layer_f1s
+    ]
+    s_expr_music = (
+        sum(music_expr_f1s) / len(music_expr_f1s)
+        if music_expr_f1s
+        else 1.0
+    )
+    s_expr_text = layer_f1s.get("text", 1.0)
 
     # S_play: unrolled sounding MIDI-event F1 (resolving ties).
     # For Bucket-A parity on GT-implicit/partial pickup bars where a prediction
@@ -2408,6 +2445,9 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         has_repetition_loop=rep_loop,
         measure_alignment=tuple(alignment),
         error_buckets=error_buckets,
+        s_expr_music=s_expr_music,
+        s_expr_text=s_expr_text,
+        f1_volta=f1_volta,
     )
 
 
@@ -2458,6 +2498,8 @@ def score_musicxml_pair(
             engraver=engraver,
             error_buckets=unparseable_buckets,
             latency_s=latency_s,
+            s_expr_music=0.0,
+            s_expr_text=0.0,
         )
 
     res = align_and_score_cer(pred_score, raw_gt)
@@ -2484,4 +2526,6 @@ def score_musicxml_pair(
         engraver=engraver,
         error_buckets=res.error_buckets,
         latency_s=latency_s,
+        s_expr_music=res.s_expr_music,
+        s_expr_text=res.s_expr_text,
     )

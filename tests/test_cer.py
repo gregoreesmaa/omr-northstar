@@ -1159,6 +1159,129 @@ class TestCERBugFixesAndInvariants(unittest.TestCase):
         self.assertAlmostEqual(pm.wfpp, 0.0)
         self.assertEqual(pm.m_pred, pm.m_gt)
 
+    def test_harmony_offset_and_words_whitespace_normalization(self) -> None:
+        """<harmony> must honor <offset> identically to <direction>, and <words> collapses whitespace."""
+        attrs = (
+            "<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time>"
+            "<clef><sign>G</sign><line>2</line></clef></attributes>"
+        )
+        gt_xml = _wrap_partwise(
+            '<measure number="1">'
+            + attrs
+            + '<direction><direction-type><words>dolce\n   espressivo</words></direction-type><staff>1</staff></direction>'
+            + "<harmony><root><root-step>C</root-step></root><kind>major</kind><staff>1</staff></harmony>"
+            + "<harmony><root><root-step>G</root-step></root><kind>dominant</kind><offset>2</offset><staff>1</staff></harmony>"
+            + _note_xml("C", 5, 4)
+            + "</measure>"
+        )
+        pred_xml = _wrap_partwise(
+            '<measure number="1">'
+            + attrs
+            + '<direction><direction-type><words>dolce espressivo</words></direction-type><staff>1</staff></direction>'
+            + "<harmony><root><root-step>C</root-step></root><kind>major</kind><staff>1</staff></harmony>"
+            + _note_xml("C", 5, 2)
+            + "<harmony><root><root-step>G</root-step></root><kind>dominant</kind><staff>1</staff></harmony>"
+            + _note_xml("C", 5, 2)
+            + "</measure>"
+        )
+        gt_sc = parse_musicxml(gt_xml)
+        harmonies = [d for d in gt_sc.measures[0].directions if d.kind == "harmony"]
+        self.assertEqual([(h.value, h.onset) for h in harmonies], [("C:major", Fraction(0)), ("G:dominant", Fraction(1, 2))])
+        words = [d for d in gt_sc.measures[0].directions if d.kind == "words"]
+        self.assertEqual([w.value for w in words], ["dolce espressivo"])
+        res = align_and_score_cer(parse_musicxml(pred_xml), gt_sc)
+        self.assertAlmostEqual(res.s_expr_text, 1.0)
+
+    def test_symmetric_empty_pred_part_pruning_prevents_false_structural_collapse(self) -> None:
+        """Extra rest-only tacet part in pred is pruned symmetrically when GT has notes."""
+        from omr_northstar.scoring import compute_page_quality
+
+        attrs = (
+            "<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time>"
+            "<clef><sign>G</sign><line>2</line></clef></attributes>"
+        )
+        gt_bars = "".join(
+            f'<measure number="{i + 1}">{attrs if i == 0 else ""}{_note_xml("C", 5, 4)}</measure>'
+            for i in range(10)
+        )
+        rest_bars = "".join(
+            f'<measure number="{i + 1}">{attrs if i == 0 else ""}<note><rest/><duration>4</duration><voice>1</voice></note></measure>'
+            for i in range(10)
+        )
+        gt_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1">'
+            '<part-list>'
+            '<score-part id="P1"><part-name>V</part-name></score-part>'
+            '<score-part id="P2"><part-name>RH</part-name></score-part>'
+            '<score-part id="P3"><part-name>LH</part-name></score-part>'
+            '</part-list>'
+            f'<part id="P1">{gt_bars}</part>'
+            f'<part id="P2">{gt_bars}</part>'
+            f'<part id="P3">{gt_bars}</part>'
+            '</score-partwise>'
+        )
+        pred_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1">'
+            '<part-list>'
+            '<score-part id="P1"><part-name>V</part-name></score-part>'
+            '<score-part id="P2"><part-name>RH</part-name></score-part>'
+            '<score-part id="P3"><part-name>LH</part-name></score-part>'
+            '<score-part id="P4"><part-name>Tacet</part-name></score-part>'
+            '</part-list>'
+            f'<part id="P1">{gt_bars}</part>'
+            f'<part id="P2">{gt_bars}</part>'
+            f'<part id="P3">{gt_bars}</part>'
+            f'<part id="P4">{rest_bars}</part>'
+            '</score-partwise>'
+        )
+        pm = score_musicxml_pair(pred_xml, gt_xml, page_id="als_tacet", work_id="als_w", domain="ALS")
+        self.assertEqual(pm.m_gt, 30)
+        self.assertEqual(pm.m_pred, 30)
+        qres = compute_page_quality(pm)
+        self.assertFalse(qres.catastrophic_failure)
+        self.assertNotIn("structural_collapse", qres.cf_reasons)
+
+    def test_s_expr_music_vs_text_split_and_volta_telemetry(self) -> None:
+        """Verify s_expr_music vs s_expr_text separation and f1_volta telemetry."""
+        attrs = (
+            "<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time>"
+            "<clef><sign>G</sign><line>2</line></clef></attributes>"
+        )
+        gt_xml = _wrap_partwise(
+            '<measure number="1">'
+            + attrs
+            + '<barline location="left"><ending number="1" type="start"/></barline>'
+            + '<direction><direction-type><dynamics><f/></dynamics></direction-type><staff>1</staff></direction>'
+            + '<direction><direction-type><words>Allegro</words></direction-type><staff>1</staff></direction>'
+            + _note_xml("C", 5, 4)
+            + "</measure>"
+        )
+        # Pred gets dynamic right (s_expr_music=1.0), misses words (s_expr_text=0.0), gets volta right (f1_volta=1.0)
+        pred_ok_volta = _wrap_partwise(
+            '<measure number="1">'
+            + attrs
+            + '<barline location="left"><ending number="1" type="start"/></barline>'
+            + '<direction><direction-type><dynamics><f/></dynamics></direction-type><staff>1</staff></direction>'
+            + _note_xml("C", 5, 4)
+            + "</measure>"
+        )
+        res = align_and_score_cer(parse_musicxml(pred_ok_volta), parse_musicxml(gt_xml))
+        self.assertAlmostEqual(res.s_expr_music, 1.0)
+        self.assertAlmostEqual(res.s_expr_text, 0.0)
+        self.assertAlmostEqual(res.s_expr, 0.5)
+        self.assertAlmostEqual(res.f1_volta, 1.0)
+
+        # Pred missing volta -> f1_volta == 0.0
+        pred_no_volta = _wrap_partwise(
+            '<measure number="1">'
+            + attrs
+            + '<direction><direction-type><dynamics><f/></dynamics></direction-type><staff>1</staff></direction>'
+            + _note_xml("C", 5, 4)
+            + "</measure>"
+        )
+        res_nv = align_and_score_cer(parse_musicxml(pred_no_volta), parse_musicxml(gt_xml))
+        self.assertAlmostEqual(res_nv.f1_volta, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

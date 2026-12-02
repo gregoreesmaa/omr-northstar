@@ -633,6 +633,69 @@ class TestHardeningAndSpecCompliance(unittest.TestCase):
         self.assertIn("hallucination_loop", res_tacet_loop.cf_reasons)
         self.assertEqual(res_tacet_loop.q_score, 0.0)
 
+    def test_hallucination_loop_requires_inflation_on_music_pages(self) -> None:
+        """Ostinato without length inflation must not trip CF; inflated loops must trip CF."""
+        # Non-inflated ostinato (e.g. Debussy 98/98 bars, n_pred=520 < n_gt=547)
+        p_ostinato = PageMetrics(
+            "hwm_ost", "w_deb", "HWM", "T3",
+            0.55, 0.80, 0.50, 0.55, 100.0, 400.0,
+            n_gt=547, n_pred=520, m_gt=98, m_pred=98, bsvr=0.90,
+            has_repetition_loop=True,
+        )
+        res_ost = compute_page_quality(p_ostinato)
+        self.assertFalse(res_ost.catastrophic_failure)
+        self.assertNotIn("hallucination_loop", res_ost.cf_reasons)
+
+        # Stuck loop WITH note inflation (> 1.15x) triggers CF
+        p_note_inf = PageMetrics(
+            "p_inf_n", "w_inf", "CDR", "T2",
+            0.70, 0.80, 0.80, 0.70, 30.0, 200.0,
+            n_gt=100, n_pred=120, m_gt=16, m_pred=16, bsvr=0.90,
+            has_repetition_loop=True,
+        )
+        res_ni = compute_page_quality(p_note_inf)
+        self.assertTrue(res_ni.catastrophic_failure)
+        self.assertIn("hallucination_loop", res_ni.cf_reasons)
+
+        # Stuck loop WITH measure inflation (> 1.25x) triggers CF
+        p_meas_inf = PageMetrics(
+            "p_inf_m", "w_inf", "CDR", "T2",
+            0.70, 0.80, 0.80, 0.70, 30.0, 200.0,
+            n_gt=100, n_pred=105, m_gt=16, m_pred=21, bsvr=0.90,
+            has_repetition_loop=True,
+        )
+        res_mi = compute_page_quality(p_meas_inf)
+        self.assertTrue(res_mi.catastrophic_failure)
+        self.assertIn("hallucination_loop", res_mi.cf_reasons)
+
+    def test_diagnostic_telemetry_expr_split_and_nc_fp_buckets(self) -> None:
+        """Report exposes s_expr_music/s_expr_text and nc_minor/runaway/total_fp cleanly."""
+        from omr_northstar.validate import validate_report
+
+        music = [
+            PageMetrics(
+                f"p_{d}", f"w_{d}", d, "T2",
+                0.9, 0.9, 0.6, 0.9, 5.0, 100.0,
+                n_gt=50, n_pred=50, m_gt=8, m_pred=8,
+                s_expr_music=0.8, s_expr_text=0.2,
+            )
+            for d in ("CDR", "ALS", "RWP", "HWM")
+        ]
+        neg_clean = PageMetrics("nc0", "wn0", "CDR", "T0", 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, n_gt=0, n_pred=0, m_gt=0, m_pred=0)
+        neg_minor = PageMetrics("nc1", "wn1", "CDR", "T0", 0.0, 0.0, 1.0, 0.0, 5.0, 0.0, n_gt=0, n_pred=3, m_gt=0, m_pred=1)
+        neg_runaway = PageMetrics("nc2", "wn2", "CDR", "T0", 0.0, 0.0, 1.0, 0.0, 40.0, 0.0, n_gt=0, n_pred=18, m_gt=0, m_pred=4)
+
+        rep = build_report(music + [neg_clean, neg_minor, neg_runaway], system_name="diag-sys", n_boot=50)
+        self.assertEqual(validate_report(rep), [])
+        ax = rep["layer1_headline"]["axes_macro"]
+        self.assertAlmostEqual(ax["s_expr_music"], 0.8)
+        self.assertAlmostEqual(ax["s_expr_text"], 0.2)
+        nc = rep["nc_gate"]
+        self.assertEqual(nc["nc_total_fp"], 21)
+        self.assertEqual(nc["nc_fp"], 21)
+        self.assertEqual(nc["nc_minor_fp_pages"], 1)
+        self.assertEqual(nc["nc_runaway_fp_pages"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

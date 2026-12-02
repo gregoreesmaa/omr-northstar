@@ -80,6 +80,8 @@ class PageMetrics:
     engraver: str | None = None
     error_buckets: Mapping[str, float] | None = None
     latency_s: float | None = None
+    s_expr_music: float | None = None
+    s_expr_text: float | None = None
 
     def __post_init__(self) -> None:
         _require_finite("s_note", self.s_note)
@@ -91,6 +93,10 @@ class PageMetrics:
         _require_finite("bsvr", self.bsvr)
         if self.latency_s is not None:
             _require_finite("latency_s", self.latency_s)
+        if self.s_expr_music is not None:
+            _require_finite("s_expr_music", self.s_expr_music)
+        if self.s_expr_text is not None:
+            _require_finite("s_expr_text", self.s_expr_text)
         if self.error_buckets is not None:
             for k, v in self.error_buckets.items():
                 _require_finite(f"error_buckets[{k!r}]", v)
@@ -122,6 +128,16 @@ class PageMetrics:
             latency_s=(
                 float(data["latency_s"])
                 if data.get("latency_s") is not None
+                else None
+            ),
+            s_expr_music=(
+                float(data["s_expr_music"])
+                if data.get("s_expr_music") is not None
+                else None
+            ),
+            s_expr_text=(
+                float(data["s_expr_text"])
+                if data.get("s_expr_text") is not None
                 else None
             ),
         )
@@ -234,11 +250,19 @@ def compute_catastrophic_penalties(
     # 4. Hallucination / repetition loop
     #    On non-music pages (n_gt == 0 and m_gt == 0), any predicted note triggers hard CF.
     #    On tacet music pages (n_gt == 0 and m_gt > 0), only an explicit repetition loop triggers hard CF.
+    #    On music pages (n_gt > 0), require actual runaway length inflation
+    #    (n_pred > 1.5 * n_gt, or has_repetition_loop with n_pred > 1.15 * n_gt or m_pred > 1.25 * m_gt)
+    #    so genuine musical ostinatos without runaway inflation do not falsely trip CF.
     over_predicted = (
         (page.n_gt > 0 and page.n_pred > 1.5 * page.n_gt)
         or (page.n_gt == 0 and page.m_gt == 0 and page.n_pred > 0)
     )
-    if over_predicted or page.has_repetition_loop:
+    runaway_loop = page.has_repetition_loop and (
+        (page.n_gt == 0 and page.n_pred > 0)
+        or (page.n_gt > 0 and page.n_pred > 1.15 * page.n_gt)
+        or (page.m_gt > 0 and page.m_pred > 1.25 * page.m_gt)
+    )
+    if over_predicted or runaway_loop:
         reasons.append("hallucination_loop")
         if page.n_gt > 0:
             loop_pen = min(1.0, (1.5 * page.n_gt) / max(page.n_pred, 1))
@@ -607,9 +631,14 @@ def compute_negative_control_metrics(
     nc_fp = sum(p.n_pred for p in neg_pages)
     failed = sum(1 for p in neg_pages if p.n_pred > 0 or p.m_pred > 0)
     nmhr = (failed / n_pages) if n_pages > 0 else 0.0
+    nc_minor_fp_pages = sum(1 for p in neg_pages if 1 <= p.n_pred <= 5)
+    nc_runaway_fp_pages = sum(1 for p in neg_pages if p.n_pred > 5)
     return {
         "n_pages": n_pages,
         "nc_fp": nc_fp,
+        "nc_total_fp": nc_fp,
+        "nc_minor_fp_pages": nc_minor_fp_pages,
+        "nc_runaway_fp_pages": nc_runaway_fp_pages,
         "nmhr": nmhr,
         "nc_pass": failed == 0,
     }
@@ -660,6 +689,9 @@ def build_report(
     nc_gate = {
         "n_pages": nc_metrics["n_pages"],
         "nc_fp": nc_metrics["nc_fp"],
+        "nc_total_fp": nc_metrics["nc_total_fp"],
+        "nc_minor_fp_pages": nc_metrics["nc_minor_fp_pages"],
+        "nc_runaway_fp_pages": nc_metrics["nc_runaway_fp_pages"],
         "nmhr": round(nc_metrics["nmhr"], 4),
         "nc_pass": nc_metrics["nc_pass"],
         "ns_nc": round(ns_nc, 4),
@@ -751,6 +783,19 @@ def build_report(
     if neg_pages and "non_music_fp_count" not in adv_scorecard:
         adv_scorecard["non_music_fp_count"] = nc_metrics["nc_fp"]
 
+    axes_macro: dict[str, float] = {
+        "s_note": round(s_note_m, 4),
+        "s_struct": round(s_struct_m, 4),
+        "s_expr": round(s_expr_m, 4),
+        "s_play": round(s_play_m, 4),
+    }
+    expr_music_vals = [r.page.s_expr_music for r in results if r.page.s_expr_music is not None]
+    if expr_music_vals:
+        axes_macro["s_expr_music"] = round(sum(expr_music_vals) / len(expr_music_vals), 4)
+    expr_text_vals = [r.page.s_expr_text for r in results if r.page.s_expr_text is not None]
+    if expr_text_vals:
+        axes_macro["s_expr_text"] = round(sum(expr_text_vals) / len(expr_text_vals), 4)
+
     return {
         "schema_version": "1.0.0",
         "benchmark_version": benchmark_version,
@@ -770,12 +815,7 @@ def build_report(
             "cfr_max": round(ns.cfr_max, 4),
             "stratum_scores": {d: round(stratum_scores[d], 4) for d in DOMAINS},
             "stratum_cfr": {d: round(stratum_cfr[d], 4) for d in DOMAINS},
-            "axes_macro": {
-                "s_note": round(s_note_m, 4),
-                "s_struct": round(s_struct_m, 4),
-                "s_expr": round(s_expr_m, 4),
-                "s_play": round(s_play_m, 4),
-            },
+            "axes_macro": axes_macro,
             "human_utility": {
                 "median_wfpp": round(median_wfpp, 4),
                 "p90_wfpp": round(p90_wfpp, 4),

@@ -556,6 +556,11 @@ def validate_report(report: Mapping[str, Any]) -> list[str]:
                 v = ax.get(k)
                 if not _is_number(v) or not (0.0 <= float(v) <= 1.0):
                     errors.append(f"layer1_headline.axes_macro.{k}: must be in [0, 1], got {v!r}")
+            for k in ("s_expr_music", "s_expr_text"):
+                if k in ax and ax[k] is not None:
+                    v = ax[k]
+                    if not _is_number(v) or not (0.0 <= float(v) <= 1.0):
+                        errors.append(f"layer1_headline.axes_macro.{k}: must be in [0, 1], got {v!r}")
 
         hu = l1.get("human_utility")
         if not isinstance(hu, Mapping):
