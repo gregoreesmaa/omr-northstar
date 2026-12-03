@@ -2655,17 +2655,24 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         expr_counts["tie_slur"][2] += sum(c_g_ts.values())
 
         # 5. Textual & symbolic layers (lyrics, harmony, tempo, rehearsal, words)
+        # Metronome/tempo marks are measure-level annotations; ignore sub-measure
+        # visual <offset> / spacer-rest shifts (e.g. Finale/music21 <offset sound="yes">
+        # nudges) so beat-0 predictions match cleanly without affecting dynamics/words.
         c_p_txt: Counter[Hashable] = Counter(
             ("lyr", n.staff, n.onset, syl) for n in mp.notes for syl in n.lyrics
         )
         for d in mp.directions:
-            if d.kind in ("harmony", "tempo", "rehearsal", "words"):
+            if d.kind == "tempo":
+                c_p_txt[(d.kind, d.staff, d.value)] += 1
+            elif d.kind in ("harmony", "rehearsal", "words"):
                 c_p_txt[(d.kind, d.staff, d.onset, d.value)] += 1
         c_g_txt: Counter[Hashable] = Counter(
             ("lyr", n.staff, n.onset, syl) for n in mg.notes for syl in n.lyrics
         )
         for d in mg.directions:
-            if d.kind in ("harmony", "tempo", "rehearsal", "words"):
+            if d.kind == "tempo":
+                c_g_txt[(d.kind, d.staff, d.value)] += 1
+            elif d.kind in ("harmony", "rehearsal", "words"):
                 c_g_txt[(d.kind, d.staff, d.onset, d.value)] += 1
         expr_counts["text"][0] += _multiset_intersection_size(c_p_txt, c_g_txt)
         expr_counts["text"][1] += sum(c_p_txt.values())

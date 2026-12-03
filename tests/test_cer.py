@@ -1282,6 +1282,73 @@ class TestCERBugFixesAndInvariants(unittest.TestCase):
         res_nv = align_and_score_cer(parse_musicxml(pred_no_volta), parse_musicxml(gt_xml))
         self.assertAlmostEqual(res_nv.f1_volta, 0.0)
 
+    def test_metronome_offset_does_not_break_text_matching(self) -> None:
+        """Metronome/tempo marks match at measure granularity despite visual <offset> or spacer shifts,
+        while dynamics and words still enforce exact sub-measure onsets."""
+        attrs = (
+            "<attributes><divisions>10080</divisions><time><beats>3</beats><beat-type>4</beat-type></time>"
+            "<clef><sign>G</sign><line>2</line></clef></attributes>"
+        )
+        # GT mirrors weber-concertino m.1: rests advance cursor to 3/4, then <metronome> has <offset sound="yes">1072</offset>.
+        gt_xml = _wrap_partwise(
+            '<measure number="1">'
+            + attrs
+            + "<note><rest/><duration>20160</duration><type>half</type></note>"
+            + "<note><rest/><duration>10080</duration><type>quarter</type></note>"
+            + '<direction placement="above"><direction-type>'
+            + '<metronome parentheses="no"><beat-unit>quarter</beat-unit><per-minute>60</per-minute></metronome>'
+            + '</direction-type><offset sound="yes">1072</offset><sound tempo="60"/></direction>'
+            + "</measure>"
+        )
+        # Clean prediction emits the same metronome mark at beat 0.
+        pred_clean = _wrap_partwise(
+            '<measure number="1">'
+            + attrs
+            + '<direction placement="above"><direction-type>'
+            + '<metronome parentheses="no"><beat-unit>quarter</beat-unit><per-minute>60</per-minute></metronome>'
+            + "</direction-type><sound tempo=\"60\"/></direction>"
+            + "<note><rest/><duration>20160</duration><type>half</type></note>"
+            + "<note><rest/><duration>10080</duration><type>quarter</type></note>"
+            + "</measure>"
+        )
+        res_match = align_and_score_cer(parse_musicxml(pred_clean), parse_musicxml(gt_xml))
+        self.assertAlmostEqual(res_match.s_expr_text, 1.0)
+
+        # Wrong BPM in same measure must still fail.
+        pred_wrong_bpm = _wrap_partwise(
+            '<measure number="1">'
+            + attrs
+            + '<direction placement="above"><direction-type>'
+            + '<metronome parentheses="no"><beat-unit>quarter</beat-unit><per-minute>120</per-minute></metronome>'
+            + "</direction-type></direction>"
+            + "<note><rest/><duration>20160</duration><type>half</type></note>"
+            + "<note><rest/><duration>10080</duration><type>quarter</type></note>"
+            + "</measure>"
+        )
+        res_wrong = align_and_score_cer(parse_musicxml(pred_wrong_bpm), parse_musicxml(gt_xml))
+        self.assertAlmostEqual(res_wrong.s_expr_text, 0.0)
+
+        # Legitimate mid-measure <offset> on <dynamics> and <words> must still require exact onset.
+        gt_offset_expr = _wrap_partwise(
+            '<measure number="1">'
+            + attrs
+            + '<direction><direction-type><dynamics><f/></dynamics></direction-type><offset>10080</offset></direction>'
+            + '<direction><direction-type><words>dolce</words></direction-type><offset>10080</offset></direction>'
+            + "<note><pitch><step>C</step><octave>5</octave></pitch><duration>30240</duration><type>half</type><dot/></note>"
+            + "</measure>"
+        )
+        pred_beat0_expr = _wrap_partwise(
+            '<measure number="1">'
+            + attrs
+            + '<direction><direction-type><dynamics><f/></dynamics></direction-type></direction>'
+            + '<direction><direction-type><words>dolce</words></direction-type></direction>'
+            + "<note><pitch><step>C</step><octave>5</octave></pitch><duration>30240</duration><type>half</type><dot/></note>"
+            + "</measure>"
+        )
+        res_strict = align_and_score_cer(parse_musicxml(pred_beat0_expr), parse_musicxml(gt_offset_expr))
+        self.assertAlmostEqual(res_strict.s_expr_music, 0.0)
+        self.assertAlmostEqual(res_strict.s_expr_text, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
