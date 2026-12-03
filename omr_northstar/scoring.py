@@ -118,6 +118,10 @@ class PageMetrics:
         _require_finite("bsvr", self.bsvr)
         if self.latency_s is not None:
             _require_finite("latency_s", self.latency_s)
+            if self.latency_s < 0.0:
+                raise ValueError(
+                    f"latency_s must be non-negative (>= 0.0), got {self.latency_s!r}."
+                )
         if self.s_expr_music is not None:
             _require_finite("s_expr_music", self.s_expr_music)
         if self.s_expr_text is not None:
@@ -719,12 +723,15 @@ def compute_negative_control_metrics(
 ) -> dict[str, Any]:
     """Compute dedicated Negative-Control Gate (NC-Gate) metrics (Spec Section 2.4).
 
-    A negative-control page (n_gt == 0 and m_gt == 0) fails if n_pred > 0 or m_pred > 0
-    (catching rest-only hallucinations as well as note hallucinations).
+    A negative-control page (n_gt == 0 and m_gt == 0) fails if it is unparseable
+    or if n_pred != 0 or m_pred != 0 (catching rest-only hallucinations, note
+    hallucinations, negative-count anomalies, and unparseable output gaming).
     """
     n_pages = len(neg_pages)
-    nc_fp = sum(p.n_pred for p in neg_pages)
-    failed = sum(1 for p in neg_pages if p.n_pred > 0 or p.m_pred > 0)
+    nc_fp = sum(max(0, p.n_pred) for p in neg_pages)
+    failed = sum(
+        1 for p in neg_pages if (not p.parseable) or p.n_pred != 0 or p.m_pred != 0
+    )
     nmhr = (failed / n_pages) if n_pages > 0 else 0.0
     nc_minor_fp_pages = sum(1 for p in neg_pages if 1 <= p.n_pred <= 5)
     nc_runaway_fp_pages = sum(1 for p in neg_pages if p.n_pred > 5)

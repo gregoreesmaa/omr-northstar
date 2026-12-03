@@ -16,7 +16,7 @@ import re
 from collections import Counter
 from typing import Any, Mapping, Sequence
 
-from .scoring import DOMAINS, ERROR_BUCKET_KEYS, TIERS
+from .scoring import CF_REASON_KEYS, DOMAINS, ERROR_BUCKET_KEYS, TIERS
 
 PERMISSIVE_LICENSES: frozenset[str] = frozenset(
     {
@@ -40,6 +40,7 @@ LEGACY_PD_ALIASES: frozenset[str] = frozenset({"Public-Domain"})
 
 VALID_VISUAL_TIERS: frozenset[str] = frozenset({"E", "M", "H", "B"})
 VALID_VISUAL_SEVERITIES: frozenset[str] = frozenset({"V1", "V2", "V3", "V4"})
+VALID_ERAS: frozenset[str] = frozenset({"<=18c", "19c", "20c_21c"})
 VALID_PAIRED_PROTOCOLS: frozenset[str] = frozenset({"A", "B", "C", "D1", "D2", "D3", "E"})
 VALID_GT_VERIFICATION: frozenset[str] = frozenset(
     {"born_digital_canonical", "double_blind_human_adjudicated"}
@@ -167,6 +168,29 @@ def validate_page_records(
             vs = rec["visual_severity"]
             if not isinstance(vs, str) or vs not in VALID_VISUAL_SEVERITIES:
                 errors.append(f"{prefix}: invalid visual_severity {vs!r}")
+
+        if "era" in rec and rec["era"] is not None:
+            era = rec["era"]
+            if not isinstance(era, str) or era not in VALID_ERAS:
+                errors.append(f"{prefix}: invalid era {era!r}")
+
+        if "capture_artifacts" in rec:
+            ca = rec["capture_artifacts"]
+            if not isinstance(ca, Sequence) or isinstance(ca, (str, bytes)):
+                errors.append(f"{prefix}: capture_artifacts must be a list")
+            else:
+                seen_ca: set[str] = set()
+                for item in ca:
+                    if not isinstance(item, str) or not item.strip():
+                        errors.append(
+                            f"{prefix}: capture_artifacts entries must be non-empty strings, got {item!r}"
+                        )
+                    elif item in seen_ca:
+                        errors.append(
+                            f"{prefix}: duplicate capture_artifacts entry {item!r}"
+                        )
+                    else:
+                        seen_ca.add(item)
 
         rs = rec.get("repertoire_stratum")
         if not isinstance(rs, str) or rs not in VALID_REPERTOIRE_STRATA:
@@ -584,8 +608,25 @@ def validate_report(report: Mapping[str, Any]) -> list[str]:
     if isinstance(l2, Mapping):
         if not isinstance(l2.get("tier_domain_matrix"), Mapping):
             errors.append("layer2_matrix_and_deltas.tier_domain_matrix: must be an object")
-        if not isinstance(l2.get("paired_deltas"), Mapping):
+        pd = l2.get("paired_deltas")
+        if not isinstance(pd, Mapping):
             errors.append("layer2_matrix_and_deltas.paired_deltas: must be an object")
+        else:
+            delta_bounds: dict[str, tuple[float, float]] = {
+                "delta_engraver": (0.0, 100.0),
+                "delta_photo": (-100.0, 100.0),
+                "delta_handwriting": (-100.0, 100.0),
+                "delta_hwm_photo": (-100.0, 100.0),
+            }
+            for dk, dv in pd.items():
+                if dk not in delta_bounds:
+                    errors.append(f"layer2_matrix_and_deltas.paired_deltas: unknown key {dk!r}")
+                elif dv is not None:
+                    lo, hi = delta_bounds[dk]
+                    if not _is_number(dv) or not (lo <= float(dv) <= hi):
+                        errors.append(
+                            f"layer2_matrix_and_deltas.paired_deltas.{dk}: must be in [{lo:g}, {hi:g}], got {dv!r}"
+                        )
     elif "layer2_matrix_and_deltas" in report:
         errors.append("report: layer2_matrix_and_deltas must be an object")
 
@@ -632,7 +673,124 @@ def validate_report(report: Mapping[str, Any]) -> list[str]:
                         errors.append(
                             f"layer4_forensic_pack.{roster}[{i}]: invalid domain {item_dom!r}"
                         )
+        if "cfr_by_reason" in l4:
+            cbr = l4["cfr_by_reason"]
+            if not isinstance(cbr, Mapping):
+                errors.append("layer4_forensic_pack.cfr_by_reason: must be an object")
+            else:
+                for rk, rv in cbr.items():
+                    if not isinstance(rk, str) or rk not in CF_REASON_KEYS:
+                        errors.append(
+                            f"layer4_forensic_pack.cfr_by_reason: unknown reason {rk!r}"
+                        )
+                    elif not _is_number(rv) or not (0.0 <= float(rv) <= 1.0):
+                        errors.append(
+                            f"layer4_forensic_pack.cfr_by_reason.{rk}: must be in [0, 1], got {rv!r}"
+                        )
+        if "metadata_slices" in l4:
+            ms = l4["metadata_slices"]
+            if not isinstance(ms, Mapping):
+                errors.append("layer4_forensic_pack.metadata_slices: must be an object")
+            else:
+                allowed_slice_groups = {"by_era", "by_capture_artifact"}
+                required_slice_fields = {
+                    "count",
+                    "mean_q",
+                    "mean_s_note",
+                    "mean_s_struct",
+                    "mean_s_expr",
+                    "cfr",
+                }
+                for gk, group in ms.items():
+                    if gk not in allowed_slice_groups:
+                        errors.append(
+                            f"layer4_forensic_pack.metadata_slices: unknown slice group {gk!r}"
+                        )
+                        continue
+                    if not isinstance(group, Mapping):
+                        errors.append(
+                            f"layer4_forensic_pack.metadata_slices.{gk}: must be an object"
+                        )
+                        continue
+                    for sk, summary in group.items():
+                        s_prefix = f"layer4_forensic_pack.metadata_slices.{gk}[{sk!r}]"
+                        if not isinstance(sk, str) or not sk.strip():
+                            errors.append(f"{s_prefix}: slice key must be a non-empty string")
+                        if not isinstance(summary, Mapping):
+                            errors.append(f"{s_prefix}: must be an object")
+                            continue
+                        for req_sf in sorted(required_slice_fields):
+                            if req_sf not in summary:
+                                errors.append(f"{s_prefix}: missing required field '{req_sf}'")
+                        for extra_sf in summary:
+                            if extra_sf not in required_slice_fields:
+                                errors.append(f"{s_prefix}: unknown field {extra_sf!r}")
+                        if "count" in summary:
+                            cnt = summary["count"]
+                            if not isinstance(cnt, int) or isinstance(cnt, bool) or cnt < 1:
+                                errors.append(
+                                    f"{s_prefix}.count: must be integer >= 1, got {cnt!r}"
+                                )
+                        if "mean_q" in summary:
+                            mq = summary["mean_q"]
+                            if not _is_number(mq) or not (0.0 <= float(mq) <= 100.0):
+                                errors.append(
+                                    f"{s_prefix}.mean_q: must be in [0, 100], got {mq!r}"
+                                )
+                        for unit_f in ("mean_s_note", "mean_s_struct", "mean_s_expr", "cfr"):
+                            if unit_f in summary:
+                                uv = summary[unit_f]
+                                if not _is_number(uv) or not (0.0 <= float(uv) <= 1.0):
+                                    errors.append(
+                                        f"{s_prefix}.{unit_f}: must be in [0, 1], got {uv!r}"
+                                    )
     elif "layer4_forensic_pack" in report:
         errors.append("report: layer4_forensic_pack must be an object")
+
+    # Top-level Negative-Control Gate (v0.3)
+    if "nc_gate" in report:
+        ncg = report["nc_gate"]
+        if not isinstance(ncg, Mapping):
+            errors.append("report: nc_gate must be an object")
+        else:
+            allowed_nc_keys = {
+                "n_pages",
+                "nc_fp",
+                "nc_total_fp",
+                "nc_minor_fp_pages",
+                "nc_runaway_fp_pages",
+                "nmhr",
+                "nc_pass",
+                "ns_nc",
+            }
+            for req_nc in ("n_pages", "nc_fp", "nmhr", "nc_pass", "ns_nc"):
+                if req_nc not in ncg:
+                    errors.append(f"nc_gate: missing required field '{req_nc}'")
+            for nk in ncg:
+                if nk not in allowed_nc_keys:
+                    errors.append(f"nc_gate: unknown field {nk!r}")
+            for int_nc in (
+                "n_pages",
+                "nc_fp",
+                "nc_total_fp",
+                "nc_minor_fp_pages",
+                "nc_runaway_fp_pages",
+            ):
+                if int_nc in ncg:
+                    iv = ncg[int_nc]
+                    if not isinstance(iv, int) or isinstance(iv, bool) or iv < 0:
+                        errors.append(
+                            f"nc_gate.{int_nc}: must be integer >= 0, got {iv!r}"
+                        )
+            if "nmhr" in ncg:
+                nmhr_v = ncg["nmhr"]
+                if not _is_number(nmhr_v) or not (0.0 <= float(nmhr_v) <= 1.0):
+                    errors.append(f"nc_gate.nmhr: must be in [0, 1], got {nmhr_v!r}")
+            if "nc_pass" in ncg and not isinstance(ncg["nc_pass"], bool):
+                errors.append(f"nc_gate.nc_pass: must be boolean, got {ncg['nc_pass']!r}")
+            if "ns_nc" in ncg:
+                ns_nc_v = ncg["ns_nc"]
+                if not _is_number(ns_nc_v) or not (0.0 <= float(ns_nc_v) <= 100.0):
+                    errors.append(f"nc_gate.ns_nc: must be in [0, 100], got {ns_nc_v!r}")
 
     return errors

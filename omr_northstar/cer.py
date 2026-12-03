@@ -127,9 +127,25 @@ def _child_text(elem: ET.Element, name: str, default: str = "") -> str:
     return stripped if stripped else default
 
 
+_MAX_STAVES: int = 256
+
+
+def _validate_staff_number(staff_num: int, label: str = "staff") -> int:
+    """Validate that a staff count/index is within [1, _MAX_STAVES]."""
+    clamped = max(1, staff_num)
+    if clamped > _MAX_STAVES:
+        raise ValueError(
+            f"{label} value {clamped} exceeds maximum allowed ({_MAX_STAVES})."
+        )
+    return clamped
+
+
 def _parse_fraction(txt: str) -> Fraction:
     """Parse an integer or decimal numeric string into an exact Fraction."""
-    return Fraction(txt.strip())
+    try:
+        return Fraction(txt.strip())
+    except ArithmeticError as exc:
+        raise ValueError(f"Invalid numeric fraction {txt!r}: {exc}") from exc
 
 
 def _parse_int(txt: str, default: int = 0) -> int:
@@ -137,7 +153,10 @@ def _parse_int(txt: str, default: int = 0) -> int:
     s = txt.strip()
     if not s:
         return default
-    return int(round(float(_parse_fraction(s))))
+    try:
+        return int(round(float(_parse_fraction(s))))
+    except ArithmeticError as exc:
+        raise ValueError(f"Invalid integer value {txt!r}: {exc}") from exc
 
 
 def _duration_from_type(note_el: ET.Element) -> Fraction:
@@ -785,7 +804,7 @@ def parse_musicxml(xml_str: str) -> CERScore:
 
                     staves_txt = _child_text(child, "staves")
                     if staves_txt:
-                        num_staves = max(1, _parse_int(staves_txt, 1))
+                        num_staves = _validate_staff_number(_parse_int(staves_txt, 1), "staves")
                         part_max_staff = max(part_max_staff, num_staves)
                         for s_i in range(1, num_staves + 1):
                             staff_clefs.setdefault(s_i, "F4" if s_i == 2 else "G2")
@@ -803,7 +822,7 @@ def parse_musicxml(xml_str: str) -> CERScore:
                         shift = tr_spec.semitones
                         tr_num_txt = tr_el.attrib.get("number")
                         if tr_num_txt:
-                            tr_s = max(1, _parse_int(tr_num_txt, 1))
+                            tr_s = _validate_staff_number(_parse_int(tr_num_txt, 1), "transpose staff")
                             prev_tr = staff_transpose_spec.get(tr_s, part_transpose_spec)
                             if is_mid_context and tr_spec != prev_tr:
                                 transpose_changes_list.append(
@@ -824,7 +843,11 @@ def parse_musicxml(xml_str: str) -> CERScore:
 
                     for ms_el in _iter_children(child, "measure-style"):
                         ms_num_txt = ms_el.attrib.get("number")
-                        ms_staff = max(1, _parse_int(ms_num_txt, 1)) if ms_num_txt else 0
+                        ms_staff = (
+                            _validate_staff_number(_parse_int(ms_num_txt, 1), "measure-style staff")
+                            if ms_num_txt
+                            else 0
+                        )
                         if ms_staff > 0:
                             part_max_staff = max(part_max_staff, ms_staff)
                         ms_onset = _snap_rational(cursor)
@@ -867,7 +890,11 @@ def parse_musicxml(xml_str: str) -> CERScore:
                             new_fifths = _parse_int(fifths_txt, 0)
                             if is_mid_context and new_fifths != key_fifths:
                                 k_num_txt = key_el.attrib.get("number")
-                                k_staff = max(1, _parse_int(k_num_txt, 1)) if k_num_txt else 0
+                                k_staff = (
+                                    _validate_staff_number(_parse_int(k_num_txt, 1), "key staff")
+                                    if k_num_txt
+                                    else 0
+                                )
                                 context_changes.append(
                                     (k_staff, _snap_rational(cursor), "key", str(new_fifths))
                                 )
@@ -875,7 +902,11 @@ def parse_musicxml(xml_str: str) -> CERScore:
 
                     for time_el in _iter_children(child, "time"):
                         t_num_txt = time_el.attrib.get("number")
-                        t_staff = max(1, _parse_int(t_num_txt, 1)) if t_num_txt else 0
+                        t_staff = (
+                            _validate_staff_number(_parse_int(t_num_txt, 1), "time staff")
+                            if t_num_txt
+                            else 0
+                        )
                         if _find_child(time_el, "senza-misura") is not None:
                             if t_staff > 0:
                                 staff_senza_misura[t_staff] = True
@@ -931,7 +962,9 @@ def parse_musicxml(xml_str: str) -> CERScore:
                                     staff_senza_misura[s_i] = False
 
                     for clef_el in _iter_children(child, "clef"):
-                        s_num = max(1, _parse_int(clef_el.attrib.get("number", "1"), 1))
+                        s_num = _validate_staff_number(
+                            _parse_int(clef_el.attrib.get("number", "1"), 1), "clef staff"
+                        )
                         sign = _child_text(clef_el, "sign", "G")
                         line = _child_text(clef_el, "line", "2")
                         oct_chg_txt = _child_text(clef_el, "clef-octave-change")
@@ -971,7 +1004,11 @@ def parse_musicxml(xml_str: str) -> CERScore:
                             fwd_voice_txt = _child_text(child, "voice")
                             fwd_voice = fwd_voice_txt if fwd_voice_txt else None
                             fwd_staff_txt = _child_text(child, "staff")
-                            fwd_staff = max(1, _parse_int(fwd_staff_txt, 1)) if fwd_staff_txt else None
+                            fwd_staff = (
+                                _validate_staff_number(_parse_int(fwd_staff_txt, 1), "forward staff")
+                                if fwd_staff_txt
+                                else None
+                            )
                             if fwd_staff is not None:
                                 part_max_staff = max(part_max_staff, fwd_staff)
                             raw_forwards.append((seg_idx, fwd_onset, fwd_dur, fwd_voice, fwd_staff))
@@ -1002,7 +1039,9 @@ def parse_musicxml(xml_str: str) -> CERScore:
                             barline_right = mapped_style
 
                 elif tag == "direction":
-                    dir_staff = max(1, _parse_int(_child_text(child, "staff", "1"), 1))
+                    dir_staff = _validate_staff_number(
+                        _parse_int(_child_text(child, "staff", "1"), 1), "direction staff"
+                    )
                     part_max_staff = max(part_max_staff, dir_staff)
                     offset_txt = _child_text(child, "offset")
                     dir_onset = _snap_rational(cursor)
@@ -1108,7 +1147,9 @@ def parse_musicxml(xml_str: str) -> CERScore:
                                     )
 
                 elif tag == "figured-bass":
-                    fb_staff = max(1, _parse_int(_child_text(child, "staff", "1"), 1))
+                    fb_staff = _validate_staff_number(
+                        _parse_int(_child_text(child, "staff", "1"), 1), "figured-bass staff"
+                    )
                     part_max_staff = max(part_max_staff, fb_staff)
                     fb_onset = _snap_rational(cursor)
                     fb_dur_txt = _child_text(child, "duration")
@@ -1152,7 +1193,9 @@ def parse_musicxml(xml_str: str) -> CERScore:
                         )
 
                 elif tag == "harmony":
-                    h_staff = max(1, _parse_int(_child_text(child, "staff", "1"), 1))
+                    h_staff = _validate_staff_number(
+                        _parse_int(_child_text(child, "staff", "1"), 1), "harmony staff"
+                    )
                     part_max_staff = max(part_max_staff, h_staff)
                     h_offset_txt = _child_text(child, "offset")
                     h_onset = _snap_rational(cursor)
@@ -1170,7 +1213,16 @@ def parse_musicxml(xml_str: str) -> CERScore:
                     if root_alt_raw:
                         alt_frac = _parse_fraction(root_alt_raw)
                         if alt_frac != 0:
-                            root_alt = str(int(alt_frac)) if alt_frac.denominator == 1 else str(float(alt_frac))
+                            try:
+                                root_alt = (
+                                    str(int(alt_frac))
+                                    if alt_frac.denominator == 1
+                                    else str(float(alt_frac))
+                                )
+                            except ArithmeticError as exc:
+                                raise ValueError(
+                                    f"Invalid harmony root-alter {root_alt_raw!r}: {exc}"
+                                ) from exc
                     kind_txt = _nfc(_child_text(child, "kind", "major"))
                     if root_step:
                         h_val = f"{root_step}{root_alt}:{kind_txt}"
@@ -1188,7 +1240,9 @@ def parse_musicxml(xml_str: str) -> CERScore:
                     unpitched_el = _find_child(child, "unpitched")
 
                     voice = _child_text(child, "voice", "1")
-                    staff = max(1, _parse_int(_child_text(child, "staff", "1"), 1))
+                    staff = _validate_staff_number(
+                        _parse_int(_child_text(child, "staff", "1"), 1), "note staff"
+                    )
                     part_max_staff = max(part_max_staff, staff)
                     staff_clefs.setdefault(staff, "F4" if staff == 2 else "G2")
                     staff_ottava.setdefault(staff, 0)
@@ -1242,15 +1296,26 @@ def parse_musicxml(xml_str: str) -> CERScore:
                             if step not in STEP_TO_SEMITONE:
                                 raise ValueError(f"Invalid pitch step {step!r}.")
                             alt_frac = _parse_fraction(_child_text(pitch_el, "alter", "0"))
+                            try:
+                                alt_float = float(alt_frac)
+                            except ArithmeticError as exc:
+                                raise ValueError(
+                                    f"Invalid pitch alter {alt_frac!r}: {exc}"
+                                ) from exc
                             alter: int | float = (
-                                int(alt_frac) if alt_frac.denominator == 1 else float(alt_frac)
+                                int(alt_frac) if alt_frac.denominator == 1 else alt_float
                             )
                             octave = _parse_int(_child_text(pitch_el, "octave", "4"), 4)
                             tr_shift = staff_transpose.get(staff, part_transpose)
-                            midi = (
-                                int(round((octave + 1) * 12 + STEP_TO_SEMITONE[step] + float(alt_frac)))
-                                + tr_shift
-                            )
+                            try:
+                                midi = (
+                                    int(round((octave + 1) * 12 + STEP_TO_SEMITONE[step] + alt_float))
+                                    + tr_shift
+                                )
+                            except ArithmeticError as exc:
+                                raise ValueError(
+                                    f"Overflow computing MIDI pitch: {exc}"
+                                ) from exc
                         else:
                             assert unpitched_el is not None
                             step = _child_text(unpitched_el, "display-step", "C").upper()
@@ -1786,6 +1851,10 @@ def _measure_bsvr_counts(
         total += 1
         if dur_sum == expected:
             valid += 1
+    if total == 0:
+        if not standalone and mg is not None and len(mg.notes) == 0 and len(mg.rests) == 0:
+            return 0, 0
+        return 0, 1
     return valid, total
 
 
@@ -2964,7 +3033,7 @@ def score_musicxml_pair(
 
     try:
         pred_score = parse_musicxml(pred_xml)
-    except (ET.ParseError, ValueError, TypeError):
+    except (ET.ParseError, ValueError, TypeError, ArithmeticError):
         unparseable_buckets = {
             k: (100.0 if k == "hallucination_truncation_pct" else 0.0)
             for k in ERROR_BUCKET_KEYS

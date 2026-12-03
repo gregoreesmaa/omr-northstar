@@ -133,6 +133,8 @@ def _cmd_score(args: argparse.Namespace) -> int:
     if args.include_per_page:
         per_page = []
         for p in pages:
+            if p.n_gt == 0 and p.m_gt == 0:
+                continue
             r = compute_page_quality(p)
             per_page.append(
                 {
