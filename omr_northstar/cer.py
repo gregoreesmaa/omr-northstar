@@ -13,6 +13,7 @@ docs/04-metrics-and-human-utility.md:
 from __future__ import annotations
 
 import math
+import re
 import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
@@ -23,6 +24,8 @@ from pathlib import Path
 from typing import Hashable, Sequence
 
 from .scoring import ERROR_BUCKET_KEYS, PageMetrics, compute_effective_measure_cost
+
+_SPLIT_MEASURE_NUM_RE = re.compile(r"^\d+X\d*$", re.IGNORECASE)
 
 STEP_TO_SEMITONE: dict[str, int] = {
     "C": 0,
@@ -171,6 +174,11 @@ def _nfc(text: str) -> str:
     return unicodedata.normalize("NFC", text)
 
 
+def _norm_label(text: str) -> str:
+    """Normalize part/instrument labels (NFC + collapsed whitespace + casefold)."""
+    return _nfc(" ".join(text.split())).casefold()
+
+
 def _f1_from_counts(matched: int, n_pred: int, n_gt: int) -> float:
     if n_pred == 0 and n_gt == 0:
         return 1.0
@@ -195,6 +203,78 @@ class CERContext:
 
 
 @dataclass(frozen=True)
+class CERTranspose:
+    """Canonical structural MusicXML <transpose> specification."""
+
+    diatonic: int = 0
+    chromatic: int = 0
+    octave_change: int = 0
+
+    @property
+    def semitones(self) -> int:
+        return self.chromatic + 12 * self.octave_change
+
+    @property
+    def is_concert(self) -> bool:
+        return self.diatonic == 0 and self.chromatic == 0 and self.octave_change == 0
+
+
+@dataclass(frozen=True)
+class CERPartInfo:
+    """Canonical part and instrument naming metadata from <part-list><score-part>."""
+
+    part_name: str = ""
+    part_abbreviation: str = ""
+    instrument_names: tuple[str, ...] = ()
+    instrument_sounds: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CERFiguredBass:
+    """Canonical <figured-bass> event anchored to a staff and rational onset."""
+
+    staff: int
+    onset: Fraction
+    figures: tuple[str, ...]
+    duration: Fraction | None = None
+    parentheses: bool = False
+
+
+@dataclass(frozen=True)
+class CERPedal:
+    """Canonical <pedal> direction anchored to a staff and rational onset."""
+
+    pedal_type: str
+    staff: int
+    onset: Fraction
+    line: bool = False
+    sign: bool = False
+
+
+@dataclass(frozen=True)
+class CERMeasureRepeat:
+    """Canonical <measure-style><measure-repeat> event."""
+
+    staff: int
+    onset: Fraction
+    repeat_type: str
+    num_measures: int = 1
+    slashes: int = 1
+
+
+@dataclass(frozen=True)
+class CERSlash:
+    """Canonical <measure-style><slash> rhythm-slash span event."""
+
+    staff: int
+    onset: Fraction
+    slash_type: str
+    use_stems: bool = False
+    beat_type: str = ""
+    dots: int = 0
+
+
+@dataclass(frozen=True)
 class CERNote:
     """Canonical note event with exact rational onset and duration (in whole notes)."""
 
@@ -216,6 +296,8 @@ class CERNote:
     lyrics: tuple[str, ...] = ()
     slur_starts: int = 0
     slur_stops: int = 0
+    notehead: str | None = None
+    tremolo: tuple[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -272,6 +354,12 @@ class CERMeasure:
     forwards: tuple[CERForward, ...] = ()
     directions: tuple[CERDirection, ...] = ()
     is_senza_misura: bool = False
+    figured_bass: tuple[CERFiguredBass, ...] = ()
+    pedals: tuple[CERPedal, ...] = ()
+    measure_repeats: tuple[CERMeasureRepeat, ...] = ()
+    slashes: tuple[CERSlash, ...] = ()
+    transposes: dict[int, CERTranspose] = field(default_factory=dict)
+    transpose_changes: tuple[tuple[int, Fraction, CERTranspose], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -282,6 +370,7 @@ class CERScore:
     measures: tuple[CERMeasure, ...]
     num_staves: int = 1
     system_breaks: tuple[int, ...] = ()
+    part_info: dict[str, CERPartInfo] = field(default_factory=dict)
 
     @property
     def total_notes(self) -> int:
@@ -321,6 +410,15 @@ class CERAlignmentResult:
     s_expr_music: float = 1.0
     s_expr_text: float = 1.0
     f1_volta: float = 1.0
+    f1_figured_bass: float = 1.0
+    f1_pedal: float = 1.0
+    f1_measure_repeat: float = 1.0
+    f1_tremolo: float = 1.0
+    f1_notehead: float = 1.0
+    f1_slash: float = 1.0
+    f1_transpose: float = 1.0
+    f1_part_name: float = 1.0
+    f1_instrument_name: float = 1.0
 
 
 def _split_multistaff_part(
@@ -344,6 +442,18 @@ def _split_multistaff_part(
                 context_changes=tuple(
                     (1 if c_staff == 0 else c_staff, c_onset, c_kind, c_val)
                     for c_staff, c_onset, c_kind, c_val in m.context_changes
+                ),
+                measure_repeats=tuple(
+                    replace(mr, staff=1 if mr.staff == 0 else mr.staff)
+                    for mr in m.measure_repeats
+                ),
+                slashes=tuple(
+                    replace(sl, staff=1 if sl.staff == 0 else sl.staff)
+                    for sl in m.slashes
+                ),
+                transpose_changes=tuple(
+                    (1 if t_staff == 0 else t_staff, t_onset, t_spec)
+                    for t_staff, t_onset, t_spec in m.transpose_changes
                 ),
             )
             for m in part_measures
@@ -446,6 +556,24 @@ def _split_multistaff_part(
                         )
 
             s_dirs = tuple(replace(d, staff=1) for d in m.directions if d.staff == s)
+            s_fb = tuple(replace(fb, staff=1) for fb in m.figured_bass if fb.staff == s)
+            s_pedals = tuple(replace(p, staff=1) for p in m.pedals if p.staff == s)
+            s_mreps = tuple(
+                replace(mr, staff=1)
+                for mr in m.measure_repeats
+                if mr.staff == 0 or mr.staff == s
+            )
+            s_slashes = tuple(
+                replace(sl, staff=1)
+                for sl in m.slashes
+                if sl.staff == 0 or sl.staff == s
+            )
+            s_tr = m.transposes.get(s) or next(iter(m.transposes.values()), CERTranspose())
+            s_tr_changes = tuple(
+                (1, t_onset, t_spec)
+                for t_staff, t_onset, t_spec in m.transpose_changes
+                if t_staff == 0 or t_staff == s
+            )
             s_ctx_changes = tuple(
                 (1, c_onset, c_kind, c_val)
                 for c_staff, c_onset, c_kind, c_val in m.context_changes
@@ -470,6 +598,12 @@ def _split_multistaff_part(
                     forwards=tuple(s_forwards_list),
                     directions=s_dirs,
                     is_senza_misura=m.is_senza_misura,
+                    figured_bass=s_fb,
+                    pedals=s_pedals,
+                    measure_repeats=s_mreps,
+                    slashes=s_slashes,
+                    transposes={1: s_tr},
+                    transpose_changes=s_tr_changes,
                 )
             )
 
@@ -525,10 +659,37 @@ def parse_musicxml(xml_str: str) -> CERScore:
             "expected <score-partwise> or <score-timewise>."
         )
 
+    # Parse <part-list><score-part> metadata (part-name, part-abbreviation, instrument-name/sound)
+    raw_part_info: dict[str, CERPartInfo] = {}
+    part_list_el = _find_child(root, "part-list")
+    if part_list_el is not None:
+        for sp_el in _iter_children(part_list_el, "score-part"):
+            sp_id = sp_el.attrib.get("id", "").strip()
+            if not sp_id:
+                continue
+            p_name = _nfc(" ".join(_child_text(sp_el, "part-name").split()))
+            p_abbr = _nfc(" ".join(_child_text(sp_el, "part-abbreviation").split()))
+            inst_names: list[str] = []
+            inst_sounds: list[str] = []
+            for si_el in _iter_children(sp_el, "score-instrument"):
+                i_name = _nfc(" ".join(_child_text(si_el, "instrument-name").split()))
+                if i_name:
+                    inst_names.append(i_name)
+                i_sound = _nfc(" ".join(_child_text(si_el, "instrument-sound").split()))
+                if i_sound:
+                    inst_sounds.append(i_sound)
+            raw_part_info[sp_id] = CERPartInfo(
+                part_name=p_name,
+                part_abbreviation=p_abbr,
+                instrument_names=tuple(inst_names),
+                instrument_sounds=tuple(inst_sounds),
+            )
+
     part_elems = _iter_children(root, "part")
     parts: list[str] = []
     all_measures: list[CERMeasure] = []
     system_breaks: list[int] = []
+    part_info_map: dict[str, CERPartInfo] = {}
 
     for p_idx, part_el in enumerate(part_elems):
         part_id = part_el.attrib.get("id", f"P{p_idx + 1}")
@@ -548,6 +709,8 @@ def parse_musicxml(xml_str: str) -> CERScore:
         part_senza_misura: bool = False
         part_transpose: int = 0
         staff_transpose: dict[int, int] = {}
+        part_transpose_spec: CERTranspose = CERTranspose()
+        staff_transpose_spec: dict[int, CERTranspose] = {}
         key_fifths = 0
         initialized_context = False
 
@@ -560,10 +723,21 @@ def parse_musicxml(xml_str: str) -> CERScore:
                 initialized_context = True
             m_num = m_el.attrib.get("number", str(m_idx + 1))
             m_num_s = m_num.strip()
+            is_split_continuation = bool(_SPLIT_MEASURE_NUM_RE.fullmatch(m_num_s))
+            is_split_prefix = False
+            if m_num_s and m_idx + 1 < len(measure_elems):
+                next_num_s = measure_elems[m_idx + 1].attrib.get("number", "").strip()
+                if (
+                    bool(_SPLIT_MEASURE_NUM_RE.fullmatch(next_num_s))
+                    and next_num_s.upper().startswith(f"{m_num_s.upper()}X")
+                ):
+                    is_split_prefix = True
             is_implicit = (
                 m_el.attrib.get("implicit", "no").lower() == "yes"
                 or m_num_s == "0"
                 or m_num_s.upper().startswith("X")
+                or is_split_continuation
+                or is_split_prefix
             )
 
             cursor = Fraction(0)
@@ -585,6 +759,11 @@ def parse_musicxml(xml_str: str) -> CERScore:
             measure_voice_staves: dict[str, set[int]] = defaultdict(set)
             directions: list[CERDirection] = []
             context_changes: list[tuple[int, Fraction, str, str]] = []
+            figured_bass_list: list[CERFiguredBass] = []
+            pedals_list: list[CERPedal] = []
+            measure_repeats_list: list[CERMeasureRepeat] = []
+            slashes_list: list[CERSlash] = []
+            transpose_changes_list: list[tuple[int, Fraction, CERTranspose]] = []
 
             for child in m_el:
                 tag = _local_tag(child.tag)
@@ -615,16 +794,72 @@ def parse_musicxml(xml_str: str) -> CERScore:
                             staff_senza_misura.setdefault(s_i, part_senza_misura)
 
                     for tr_el in _iter_children(child, "transpose"):
+                        diat = _parse_int(_child_text(tr_el, "diatonic", "0"), 0)
                         chrom = _parse_int(_child_text(tr_el, "chromatic", "0"), 0)
                         oct_c = _parse_int(_child_text(tr_el, "octave-change", "0"), 0)
-                        shift = chrom + 12 * oct_c
+                        tr_spec = CERTranspose(
+                            diatonic=diat, chromatic=chrom, octave_change=oct_c
+                        )
+                        shift = tr_spec.semitones
                         tr_num_txt = tr_el.attrib.get("number")
                         if tr_num_txt:
                             tr_s = max(1, _parse_int(tr_num_txt, 1))
+                            prev_tr = staff_transpose_spec.get(tr_s, part_transpose_spec)
+                            if is_mid_context and tr_spec != prev_tr:
+                                transpose_changes_list.append(
+                                    (tr_s, _snap_rational(cursor), tr_spec)
+                                )
                             staff_transpose[tr_s] = shift
+                            staff_transpose_spec[tr_s] = tr_spec
+                            part_max_staff = max(part_max_staff, tr_s)
                         else:
+                            if is_mid_context and tr_spec != part_transpose_spec:
+                                transpose_changes_list.append(
+                                    (0, _snap_rational(cursor), tr_spec)
+                                )
                             part_transpose = shift
+                            part_transpose_spec = tr_spec
                             staff_transpose.clear()
+                            staff_transpose_spec.clear()
+
+                    for ms_el in _iter_children(child, "measure-style"):
+                        ms_num_txt = ms_el.attrib.get("number")
+                        ms_staff = max(1, _parse_int(ms_num_txt, 1)) if ms_num_txt else 0
+                        if ms_staff > 0:
+                            part_max_staff = max(part_max_staff, ms_staff)
+                        ms_onset = _snap_rational(cursor)
+                        for mr_el in _iter_children(ms_el, "measure-repeat"):
+                            mr_type = mr_el.attrib.get("type", "start").lower().strip()
+                            if mr_type == "start":
+                                mr_num = _parse_int(mr_el.text or "", 1)
+                                mr_slashes = _parse_int(mr_el.attrib.get("slashes", "1"), 1)
+                            else:
+                                mr_num = 0
+                                mr_slashes = 0
+                            measure_repeats_list.append(
+                                CERMeasureRepeat(
+                                    staff=ms_staff,
+                                    onset=ms_onset,
+                                    repeat_type=mr_type,
+                                    num_measures=mr_num,
+                                    slashes=mr_slashes,
+                                )
+                            )
+                        for sl_el in _iter_children(ms_el, "slash"):
+                            sl_type = sl_el.attrib.get("type", "start").lower().strip()
+                            sl_stems = sl_el.attrib.get("use-stems", "no").lower() == "yes"
+                            sl_btype = _child_text(sl_el, "slash-type", "").lower()
+                            sl_dots = len(_iter_children(sl_el, "slash-dot"))
+                            slashes_list.append(
+                                CERSlash(
+                                    staff=ms_staff,
+                                    onset=ms_onset,
+                                    slash_type=sl_type,
+                                    use_stems=sl_stems,
+                                    beat_type=sl_btype,
+                                    dots=sl_dots,
+                                )
+                            )
 
                     for key_el in _iter_children(child, "key"):
                         fifths_txt = _child_text(key_el, "fifths")
@@ -857,6 +1092,64 @@ def parse_musicxml(xml_str: str) -> CERScore:
                                     directions.append(
                                         CERDirection("words", w_txt, dir_staff, dir_onset)
                                     )
+                            elif dt_tag == "pedal":
+                                p_type = dt_child.attrib.get("type", "start").lower().strip()
+                                if p_type:
+                                    p_line = dt_child.attrib.get("line", "no").lower() == "yes"
+                                    p_sign = dt_child.attrib.get("sign", "no").lower() == "yes"
+                                    pedals_list.append(
+                                        CERPedal(
+                                            pedal_type=p_type,
+                                            staff=dir_staff,
+                                            onset=dir_onset,
+                                            line=p_line,
+                                            sign=p_sign,
+                                        )
+                                    )
+
+                elif tag == "figured-bass":
+                    fb_staff = max(1, _parse_int(_child_text(child, "staff", "1"), 1))
+                    part_max_staff = max(part_max_staff, fb_staff)
+                    fb_onset = _snap_rational(cursor)
+                    fb_dur_txt = _child_text(child, "duration")
+                    fb_dur: Fraction | None = None
+                    if fb_dur_txt and divisions > 0:
+                        fb_dur = _snap_rational(
+                            max(Fraction(0), _parse_fraction(fb_dur_txt) / (4 * divisions))
+                        )
+                    fb_parens = child.attrib.get("parentheses", "no").lower() == "yes"
+                    figs: list[str] = []
+                    for fig_el in _iter_children(child, "figure"):
+                        f_pref = _nfc(_child_text(fig_el, "prefix")).lower()
+                        f_num = _nfc(_child_text(fig_el, "figure-number"))
+                        f_suff = _nfc(_child_text(fig_el, "suffix")).lower()
+                        ext_el = _find_child(fig_el, "extend")
+                        f_ext = (
+                            ext_el.attrib.get("type", "start").lower().strip()
+                            if ext_el is not None
+                            else ""
+                        )
+                        parts_f: list[str] = []
+                        if f_pref:
+                            parts_f.append(f_pref)
+                        if f_num:
+                            parts_f.append(f_num)
+                        if f_suff:
+                            parts_f.append(f_suff)
+                        if f_ext:
+                            parts_f.append(f"ext-{f_ext}")
+                        if parts_f:
+                            figs.append(":".join(parts_f))
+                    if figs:
+                        figured_bass_list.append(
+                            CERFiguredBass(
+                                staff=fb_staff,
+                                onset=fb_onset,
+                                figures=tuple(figs),
+                                duration=fb_dur,
+                                parentheses=fb_parens,
+                            )
+                        )
 
                 elif tag == "harmony":
                     h_staff = max(1, _parse_int(_child_text(child, "staff", "1"), 1))
@@ -987,12 +1280,18 @@ def parse_musicxml(xml_str: str) -> CERScore:
                         artics: list[str] = []
                         slur_starts = 0
                         slur_stops = 0
+                        tremolo: tuple[str, int] | None = None
                         for not_el in _iter_children(child, "notations"):
                             for sub_not in not_el:
                                 sn_tag = _local_tag(sub_not.tag)
                                 if sn_tag in ("articulations", "ornaments", "technical"):
                                     for item in sub_not:
-                                        artics.append(_local_tag(item.tag))
+                                        item_tag = _local_tag(item.tag)
+                                        artics.append(item_tag)
+                                        if sn_tag == "ornaments" and item_tag == "tremolo":
+                                            t_kind = item.attrib.get("type", "single").lower().strip() or "single"
+                                            t_marks = _parse_int(item.text or "", 0)
+                                            tremolo = (t_kind, t_marks)
                                 elif sn_tag in ("fermata", "arpeggiate"):
                                     artics.append(sn_tag)
                                 elif sn_tag == "slur":
@@ -1010,6 +1309,11 @@ def parse_musicxml(xml_str: str) -> CERScore:
                                     elif t_type == "continue":
                                         tie_start = True
                                         tie_stop = True
+
+                        nh_raw = _child_text(child, "notehead").lower()
+                        notehead: str | None = (
+                            nh_raw if (nh_raw and nh_raw != "normal") else None
+                        )
 
                         lyrics_list: list[str] = []
                         for lyr_el in _iter_children(child, "lyric"):
@@ -1044,6 +1348,8 @@ def parse_musicxml(xml_str: str) -> CERScore:
                                 lyrics=tuple(lyrics_list),
                                 slur_starts=slur_starts,
                                 slur_stops=slur_stops,
+                                notehead=notehead,
+                                tremolo=tremolo,
                             )
                         )
                         note_contexts.append(ctx)
@@ -1094,6 +1400,10 @@ def parse_musicxml(xml_str: str) -> CERScore:
                 )
                 for s_i in range(1, max(num_staves, part_max_staff) + 1)
             }
+            measure_transposes = {
+                s_i: staff_transpose_spec.get(s_i, part_transpose_spec)
+                for s_i in range(1, max(num_staves, part_max_staff) + 1)
+            }
             any_senza = part_senza_misura or any(
                 staff_senza_misura.get(s_i, False)
                 for s_i in range(1, max(num_staves, part_max_staff) + 1)
@@ -1117,6 +1427,12 @@ def parse_musicxml(xml_str: str) -> CERScore:
                     forwards=tuple(resolved_forwards),
                     directions=tuple(directions),
                     is_senza_misura=any_senza,
+                    figured_bass=tuple(figured_bass_list),
+                    pedals=tuple(pedals_list),
+                    measure_repeats=tuple(measure_repeats_list),
+                    slashes=tuple(slashes_list),
+                    transposes=measure_transposes,
+                    transpose_changes=tuple(transpose_changes_list),
                 )
             )
 
@@ -1137,6 +1453,10 @@ def parse_musicxml(xml_str: str) -> CERScore:
             part_system_breaks=part_system_breaks,
             base_measure_offset=len(all_measures),
         )
+        p_info = raw_part_info.get(part_id)
+        if p_info is not None:
+            for sp_id in s_parts:
+                part_info_map[sp_id] = p_info
         parts.extend(s_parts)
         all_measures.extend(s_measures)
         system_breaks.extend(s_breaks)
@@ -1146,6 +1466,7 @@ def parse_musicxml(xml_str: str) -> CERScore:
         measures=tuple(all_measures),
         num_staves=max(1, len(parts)),
         system_breaks=tuple(sorted(set(system_breaks))),
+        part_info=part_info_map,
     )
 
 
@@ -1819,6 +2140,7 @@ def _prune_empty_gt_parts(gt: CERScore) -> CERScore:
         measures=tuple(new_measures),
         num_staves=max(1, len(kept_parts)),
         system_breaks=tuple(sorted(set(new_breaks))),
+        part_info={pid: gt.part_info[pid] for pid in kept_parts if pid in gt.part_info},
     )
 
 
@@ -1964,6 +2286,20 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         "text": [0, 0, 0],
     }
 
+    # NorthStar v0.3 extended sub-metric counters: (matched, n_pred, n_gt)
+    v03_counts: dict[str, list[int]] = {
+        "fb": [0, 0, 0],
+        "pedal": [0, 0, 0],
+        "mrep": [0, 0, 0],
+        "trem": [0, 0, 0],
+        "nh": [0, 0, 0],
+        "slash": [0, 0, 0],
+        "tr": [0, 0, 0],
+    }
+
+    def _measure_transpose(m: CERMeasure) -> CERTranspose:
+        return m.transposes.get(1) or next(iter(m.transposes.values()), CERTranspose())
+
     total_wfpp = 0.0
     total_transcribe = 0.0
     gt_measure_matched_notes: dict[int, int] = {}
@@ -2000,6 +2336,15 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             expr_counts["text"][1] += sum(len(n.lyrics) for n in mp.notes) + sum(
                 1 for d in mp.directions if d.kind in ("harmony", "tempo", "rehearsal", "words")
             )
+            v03_counts["fb"][1] += len(mp.figured_bass)
+            v03_counts["pedal"][1] += len(mp.pedals)
+            v03_counts["mrep"][1] += len(mp.measure_repeats)
+            v03_counts["slash"][1] += len(mp.slashes)
+            v03_counts["trem"][1] += sum(1 for n in mp.notes if n.tremolo is not None)
+            v03_counts["nh"][1] += sum(1 for n in mp.notes if n.notehead is not None)
+            if not _measure_transpose(mp).is_concert:
+                v03_counts["tr"][1] += 1
+            v03_counts["tr"][1] += sum(1 for _, t_on, _ in mp.transpose_changes if t_on > 0)
             continue
 
         if mg is not None and mp is None:
@@ -2022,6 +2367,15 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             expr_counts["text"][2] += sum(len(n.lyrics) for n in mg.notes) + sum(
                 1 for d in mg.directions if d.kind in ("harmony", "tempo", "rehearsal", "words")
             )
+            v03_counts["fb"][2] += len(mg.figured_bass)
+            v03_counts["pedal"][2] += len(mg.pedals)
+            v03_counts["mrep"][2] += len(mg.measure_repeats)
+            v03_counts["slash"][2] += len(mg.slashes)
+            v03_counts["trem"][2] += sum(1 for n in mg.notes if n.tremolo is not None)
+            v03_counts["nh"][2] += sum(1 for n in mg.notes if n.notehead is not None)
+            if not _measure_transpose(mg).is_concert:
+                v03_counts["tr"][2] += 1
+            v03_counts["tr"][2] += sum(1 for _, t_on, _ in mg.transpose_changes if t_on > 0)
             continue
 
         assert mp is not None and mg is not None and g_idx is not None
@@ -2248,6 +2602,93 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         expr_counts["text"][1] += sum(c_p_txt.values())
         expr_counts["text"][2] += sum(c_g_txt.values())
 
+        # NorthStar v0.3 extended sub-metrics (additive; v0.2 headline metrics untouched)
+        c_p_fb: Counter[Hashable] = Counter(
+            (fb.staff, fb.onset, fb.figures) for fb in mp.figured_bass
+        )
+        c_g_fb: Counter[Hashable] = Counter(
+            (fb.staff, fb.onset, fb.figures) for fb in mg.figured_bass
+        )
+        v03_counts["fb"][0] += _multiset_intersection_size(c_p_fb, c_g_fb)
+        v03_counts["fb"][1] += sum(c_p_fb.values())
+        v03_counts["fb"][2] += sum(c_g_fb.values())
+
+        c_p_ped: Counter[Hashable] = Counter(
+            (p.staff, p.onset, p.pedal_type) for p in mp.pedals
+        )
+        c_g_ped: Counter[Hashable] = Counter(
+            (p.staff, p.onset, p.pedal_type) for p in mg.pedals
+        )
+        v03_counts["pedal"][0] += _multiset_intersection_size(c_p_ped, c_g_ped)
+        v03_counts["pedal"][1] += sum(c_p_ped.values())
+        v03_counts["pedal"][2] += sum(c_g_ped.values())
+
+        c_p_mrep: Counter[Hashable] = Counter(
+            (mr.staff, mr.onset, mr.repeat_type, mr.num_measures) for mr in mp.measure_repeats
+        )
+        c_g_mrep: Counter[Hashable] = Counter(
+            (mr.staff, mr.onset, mr.repeat_type, mr.num_measures) for mr in mg.measure_repeats
+        )
+        v03_counts["mrep"][0] += _multiset_intersection_size(c_p_mrep, c_g_mrep)
+        v03_counts["mrep"][1] += sum(c_p_mrep.values())
+        v03_counts["mrep"][2] += sum(c_g_mrep.values())
+
+        c_p_sl: Counter[Hashable] = Counter(
+            (sl.staff, sl.onset, sl.slash_type, sl.use_stems) for sl in mp.slashes
+        )
+        c_g_sl: Counter[Hashable] = Counter(
+            (sl.staff, sl.onset, sl.slash_type, sl.use_stems) for sl in mg.slashes
+        )
+        v03_counts["slash"][0] += _multiset_intersection_size(c_p_sl, c_g_sl)
+        v03_counts["slash"][1] += sum(c_p_sl.values())
+        v03_counts["slash"][2] += sum(c_g_sl.values())
+
+        c_p_trem: Counter[Hashable] = Counter(
+            (n.staff, voice_map_by_staff.get(n.staff, {}).get(n.voice, n.voice), n.onset, n.tremolo)
+            for n in mp.notes
+            if n.tremolo is not None
+        )
+        c_g_trem: Counter[Hashable] = Counter(
+            (n.staff, n.voice, n.onset, n.tremolo)
+            for n in mg.notes
+            if n.tremolo is not None
+        )
+        v03_counts["trem"][0] += _multiset_intersection_size(c_p_trem, c_g_trem)
+        v03_counts["trem"][1] += sum(c_p_trem.values())
+        v03_counts["trem"][2] += sum(c_g_trem.values())
+
+        c_p_nh: Counter[Hashable] = Counter(
+            (n.staff, voice_map_by_staff.get(n.staff, {}).get(n.voice, n.voice), n.onset, n.midi, n.notehead)
+            for n in mp.notes
+            if n.notehead is not None
+        )
+        c_g_nh: Counter[Hashable] = Counter(
+            (n.staff, n.voice, n.onset, n.midi, n.notehead)
+            for n in mg.notes
+            if n.notehead is not None
+        )
+        v03_counts["nh"][0] += _multiset_intersection_size(c_p_nh, c_g_nh)
+        v03_counts["nh"][1] += sum(c_p_nh.values())
+        v03_counts["nh"][2] += sum(c_g_nh.values())
+
+        c_p_tr: Counter[Hashable] = Counter()
+        p_tr = _measure_transpose(mp)
+        if not p_tr.is_concert:
+            c_p_tr[("active", p_tr)] += 1
+        for t_s, t_on, t_sp in mp.transpose_changes:
+            if t_on > 0:
+                c_p_tr[("chg", t_s, t_on, t_sp)] += 1
+        c_g_tr: Counter[Hashable] = Counter()
+        g_tr = _measure_transpose(mg)
+        if not g_tr.is_concert:
+            c_g_tr[("active", g_tr)] += 1
+        for t_s, t_on, t_sp in mg.transpose_changes:
+            if t_on > 0:
+                c_g_tr[("chg", t_s, t_on, t_sp)] += 1
+        v03_counts["tr"][0] += _multiset_intersection_size(c_p_tr, c_g_tr)
+        v03_counts["tr"][1] += sum(c_p_tr.values())
+        v03_counts["tr"][2] += sum(c_g_tr.values())
+
         # Per-measure edit cost (NEU) capped by Rational Musician Re-Entry Cap
         respell_edits = max(0, m_t1b - m_t1c)
         dur_edits = max(0, m_t1a - m_t1b)
@@ -2284,6 +2725,50 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     mer = (exact_measures / m_gt) if m_gt > 0 else (1.0 if m_pred == 0 else 0.0)
     f1_bar = _f1_from_counts(matched_barlines, m_pred, m_gt)
     f1_volta = _f1_from_counts(volta_matched, volta_pred, volta_gt)
+    f1_figured_bass = _f1_from_counts(*v03_counts["fb"])
+    f1_pedal = _f1_from_counts(*v03_counts["pedal"])
+    f1_measure_repeat = _f1_from_counts(*v03_counts["mrep"])
+    f1_tremolo = _f1_from_counts(*v03_counts["trem"])
+    f1_notehead = _f1_from_counts(*v03_counts["nh"])
+    f1_slash = _f1_from_counts(*v03_counts["slash"])
+    f1_transpose = _f1_from_counts(*v03_counts["tr"])
+
+    # Part-name and instrument-name fidelity over aligned canonical parts
+    pn_matched = 0
+    pn_pred = 0
+    pn_gt = 0
+    in_matched = 0
+    in_pred = 0
+    in_gt = 0
+    for p_pid in pred_eff.parts:
+        p_inf = pred_eff.part_info.get(p_pid)
+        if p_inf is not None:
+            if _norm_label(p_inf.part_name):
+                pn_pred += 1
+            in_pred += sum(1 for x in p_inf.instrument_names if _norm_label(x))
+    for g_pid in gt_eff.parts:
+        g_inf = gt_eff.part_info.get(g_pid)
+        if g_inf is not None:
+            if _norm_label(g_inf.part_name):
+                pn_gt += 1
+            in_gt += sum(1 for x in g_inf.instrument_names if _norm_label(x))
+    for p_pid, g_pid in part_match_map.items():
+        p_inf = pred_eff.part_info.get(p_pid)
+        g_inf = gt_eff.part_info.get(g_pid)
+        if p_inf is not None and g_inf is not None:
+            p_n = _norm_label(p_inf.part_name)
+            g_n = _norm_label(g_inf.part_name)
+            if p_n and g_n and p_n == g_n:
+                pn_matched += 1
+            c_pi: Counter[Hashable] = Counter(
+                _norm_label(x) for x in p_inf.instrument_names if _norm_label(x)
+            )
+            c_gi: Counter[Hashable] = Counter(
+                _norm_label(x) for x in g_inf.instrument_names if _norm_label(x)
+            )
+            in_matched += _multiset_intersection_size(c_pi, c_gi)
+    f1_part_name = _f1_from_counts(pn_matched, pn_pred, pn_gt)
+    f1_instrument_name = _f1_from_counts(in_matched, in_pred, in_gt)
     bsvr = (bsvr_valid / bsvr_total) if bsvr_total > 0 else 1.0
     a_state = (ctx_matched / ctx_total) if ctx_total > 0 else (1.0 if n_gt == 0 and n_pred == 0 else 0.0)
 
@@ -2448,6 +2933,15 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         s_expr_music=s_expr_music,
         s_expr_text=s_expr_text,
         f1_volta=f1_volta,
+        f1_figured_bass=f1_figured_bass,
+        f1_pedal=f1_pedal,
+        f1_measure_repeat=f1_measure_repeat,
+        f1_tremolo=f1_tremolo,
+        f1_notehead=f1_notehead,
+        f1_slash=f1_slash,
+        f1_transpose=f1_transpose,
+        f1_part_name=f1_part_name,
+        f1_instrument_name=f1_instrument_name,
     )
 
 
