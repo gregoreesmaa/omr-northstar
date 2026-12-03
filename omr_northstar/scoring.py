@@ -37,6 +37,29 @@ ERROR_BUCKET_KEYS: tuple[str, ...] = (
     "annotation_contamination_pct",
 )
 
+CF_REASON_KEYS: tuple[str, ...] = (
+    "unparseable",
+    "empty_output",
+    "dropped_system",
+    "hallucination_loop",
+    "structural_collapse",
+)
+
+_HWM_PHOTO_SOURCE_TOKENS: tuple[str, ...] = (
+    "photo",
+    "phone",
+    "camera",
+    "degrade",
+    "rwp",
+)
+
+_VISUAL_SEVERITY_RANK: dict[str, int] = {
+    "V1": 1,
+    "V2": 2,
+    "V3": 3,
+    "V4": 4,
+}
+
 
 def _require_finite(name: str, value: float) -> float:
     """Validate that a numeric value is finite (not NaN or Inf)."""
@@ -82,6 +105,8 @@ class PageMetrics:
     latency_s: float | None = None
     s_expr_music: float | None = None
     s_expr_text: float | None = None
+    source_type: str | None = None
+    visual_severity: str | None = None
 
     def __post_init__(self) -> None:
         _require_finite("s_note", self.s_note)
@@ -138,6 +163,16 @@ class PageMetrics:
             s_expr_text=(
                 float(data["s_expr_text"])
                 if data.get("s_expr_text") is not None
+                else None
+            ),
+            source_type=(
+                str(data["source_type"])
+                if data.get("source_type") is not None
+                else None
+            ),
+            visual_severity=(
+                str(data["visual_severity"])
+                if data.get("visual_severity") is not None
                 else None
             ),
         )
@@ -546,6 +581,55 @@ def compute_ns_bootstrap_ci(
     return (lo, hi)
 
 
+def _is_hwm_photo_source(source_type: str | None) -> bool:
+    """Return True if a provenance source_type indicates a photographed/degraded HWM page."""
+    if not source_type:
+        return False
+    low = source_type.lower()
+    return any(tok in low for tok in _HWM_PHOTO_SOURCE_TOKENS)
+
+
+def _partition_hwm_clean_vs_photo(
+    hwm_items: Sequence[PageScoreResult],
+) -> tuple[list[PageScoreResult], list[PageScoreResult]]:
+    """Partition paired HWM pages sharing a paired_anchor_id into (clean, photo).
+
+    Distinguishes clean archival/digital HWM pages from photographed/degraded HWM
+    pages first by `source_type`, falling back to `visual_severity` (V1/V2 clean vs
+    V3/V4 photo, or V1 vs V2 when only V1 and V2 are present).
+    """
+    if len(hwm_items) < 2:
+        return ([], [])
+
+    photo_by_src = [r for r in hwm_items if _is_hwm_photo_source(r.page.source_type)]
+    if photo_by_src:
+        clean_by_src = [r for r in hwm_items if not _is_hwm_photo_source(r.page.source_type)]
+        if clean_by_src:
+            return (clean_by_src, photo_by_src)
+
+    rated: list[tuple[int, PageScoreResult]] = []
+    for r in hwm_items:
+        vs = r.page.visual_severity
+        if isinstance(vs, str):
+            rank = _VISUAL_SEVERITY_RANK.get(vs.upper())
+            if rank is not None:
+                rated.append((rank, r))
+
+    if len(rated) >= 2:
+        clean_v12 = [r for rank, r in rated if rank <= 2]
+        photo_v34 = [r for rank, r in rated if rank >= 3]
+        if clean_v12 and photo_v34:
+            return (clean_v12, photo_v34)
+        ranks = {rank for rank, _ in rated}
+        if ranks == {1, 2}:
+            return (
+                [r for rank, r in rated if rank == 1],
+                [r for rank, r in rated if rank == 2],
+            )
+
+    return ([], [])
+
+
 def compute_paired_deltas(
     page_results: Sequence[PageScoreResult],
 ) -> dict[str, float | None]:
@@ -554,6 +638,8 @@ def compute_paired_deltas(
     - delta_engraver: mean (max - min) Q spread across CDR engravers on the same anchor.
     - delta_photo: mean (Q(RWP) - Q(CDR or ALS)) on the same anchor.
     - delta_handwriting: mean (Q(HWM) - Q(CDR)) on the same anchor.
+    - delta_hwm_photo: mean (Q(HWM_photo) - Q(HWM_clean)) across paired HWM pages on the
+      same anchor, distinguished by `source_type` or `visual_severity`.
     """
     anchors: dict[str, list[PageScoreResult]] = defaultdict(list)
     for res in page_results:
@@ -563,6 +649,7 @@ def compute_paired_deltas(
     engraver_spreads: list[float] = []
     photo_deltas: list[float] = []
     hw_deltas: list[float] = []
+    hwm_photo_deltas: list[float] = []
 
     for items in anchors.values():
         cdr_items = [r for r in items if r.page.domain == "CDR"]
@@ -594,6 +681,13 @@ def compute_paired_deltas(
             cdr_mean = sum(r.q_score for r in cdr_items) / len(cdr_items)
             hw_deltas.append(hwm_mean - cdr_mean)
 
+        # HWM photo delta: HWM_photo - HWM_clean on the same anchor
+        hwm_clean, hwm_photo = _partition_hwm_clean_vs_photo(hwm_items)
+        if hwm_clean and hwm_photo:
+            clean_mean = sum(r.q_score for r in hwm_clean) / len(hwm_clean)
+            photo_mean = sum(r.q_score for r in hwm_photo) / len(hwm_photo)
+            hwm_photo_deltas.append(photo_mean - clean_mean)
+
     def _mean_or_none(vals: list[float]) -> float | None:
         return (sum(vals) / len(vals)) if vals else None
 
@@ -601,6 +695,7 @@ def compute_paired_deltas(
         "delta_engraver": _mean_or_none(engraver_spreads),
         "delta_photo": _mean_or_none(photo_deltas),
         "delta_handwriting": _mean_or_none(hw_deltas),
+        "delta_hwm_photo": _mean_or_none(hwm_photo_deltas),
     }
 
 
@@ -783,11 +878,13 @@ def build_report(
     if neg_pages and "non_music_fp_count" not in adv_scorecard:
         adv_scorecard["non_music_fp_count"] = nc_metrics["nc_fp"]
 
-    axes_macro: dict[str, float] = {
+    axes_macro: dict[str, float | None] = {
         "s_note": round(s_note_m, 4),
         "s_struct": round(s_struct_m, 4),
         "s_expr": round(s_expr_m, 4),
         "s_play": round(s_play_m, 4),
+        "s_expr_music": None,
+        "s_expr_text": None,
     }
     expr_music_vals = [r.page.s_expr_music for r in results if r.page.s_expr_music is not None]
     if expr_music_vals:
@@ -795,6 +892,16 @@ def build_report(
     expr_text_vals = [r.page.s_expr_text for r in results if r.page.s_expr_text is not None]
     if expr_text_vals:
         axes_macro["s_expr_text"] = round(sum(expr_text_vals) / len(expr_text_vals), 4)
+
+    # Layer 4: Catastrophic Failure Rate by reason across music pages
+    cf_reason_counts: dict[str, int] = {k: 0 for k in CF_REASON_KEYS}
+    for r in results:
+        for reason in r.cf_reasons:
+            cf_reason_counts[reason] = cf_reason_counts.get(reason, 0) + 1
+    cfr_by_reason: dict[str, float] = {
+        k: round(cf_reason_counts[k] / n, 4) if n > 0 else 0.0
+        for k in cf_reason_counts
+    }
 
     return {
         "schema_version": "1.0.0",
@@ -836,6 +943,7 @@ def build_report(
         "layer4_forensic_pack": {
             "worst_pages": worst_pages,
             "best_pages": best_pages,
+            "cfr_by_reason": cfr_by_reason,
             "efficiency_telemetry": eff,
         },
     }

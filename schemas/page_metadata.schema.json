@@ -82,6 +82,17 @@
       "type": "string",
       "description": "Optional domain sub-profile (e.g., HWM-a, HWM-b, HWM-c, HWM-Hybrid, A5_Phone_Glare_Brutal)."
     },
+    "era": {
+      "type": ["string", "null"],
+      "enum": ["<=18c", "19c", "20c_21c", null],
+      "description": "Optional historical composition/engraving/manuscript era bucket for era-stratified evaluation."
+    },
+    "capture_artifacts": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true,
+      "description": "Optional capture/physical artifact tags (e.g., glare, motion_blur, low_light, keystone, page_curl, bleed_through, shadow, finger_clip, fold_crease) for artifact-sliced evaluation."
+    },
     "repertoire_stratum": {
       "type": "string",
       "enum": [

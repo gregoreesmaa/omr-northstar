@@ -1,0 +1,330 @@
+"""Unit tests for OMR-NorthStar v0.3 telemetry, paired HWM photo deltas, and schemas."""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import unittest
+
+from omr_northstar.scoring import (
+    CF_REASON_KEYS,
+    PageMetrics,
+    build_report,
+    compute_page_quality,
+    compute_paired_deltas,
+)
+from omr_northstar.validate import validate_manifest, validate_report
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def _make_page(
+    page_id: str,
+    *,
+    work_id: str = "w1",
+    domain: str = "HWM",
+    tier: str = "T2",
+    s_note: float = 0.90,
+    s_struct: float = 0.90,
+    s_expr: float = 0.90,
+    s_play: float = 0.90,
+    wfpp: float = 5.0,
+    transcribe_cost: float = 100.0,
+    parseable: bool = True,
+    n_gt: int = 50,
+    n_pred: int = 50,
+    m_gt: int = 8,
+    m_pred: int = 8,
+    k_dropped_systems: int = 0,
+    has_repetition_loop: bool = False,
+    bsvr: float = 0.95,
+    paired_anchor_id: str | None = None,
+    engraver: str | None = None,
+    s_expr_music: float | None = None,
+    s_expr_text: float | None = None,
+    source_type: str | None = None,
+    visual_severity: str | None = None,
+) -> PageMetrics:
+    return PageMetrics(
+        page_id=page_id,
+        work_id=work_id,
+        domain=domain,
+        tier=tier,
+        s_note=s_note,
+        s_struct=s_struct,
+        s_expr=s_expr,
+        s_play=s_play,
+        wfpp=wfpp,
+        transcribe_cost=transcribe_cost,
+        parseable=parseable,
+        n_gt=n_gt,
+        n_pred=n_pred,
+        m_gt=m_gt,
+        m_pred=m_pred,
+        k_dropped_systems=k_dropped_systems,
+        has_repetition_loop=has_repetition_loop,
+        bsvr=bsvr,
+        paired_anchor_id=paired_anchor_id,
+        engraver=engraver,
+        s_expr_music=s_expr_music,
+        s_expr_text=s_expr_text,
+        source_type=source_type,
+        visual_severity=visual_severity,
+    )
+
+
+class TestDeltaHwmPhoto(unittest.TestCase):
+    """Verify paired clean-vs-photo HWM delta computation."""
+
+    def test_delta_hwm_photo_by_source_type(self) -> None:
+        clean = _make_page(
+            "hwm_clean_1",
+            paired_anchor_id="anchor_hw1",
+            s_note=0.80,
+            s_struct=0.80,
+            s_expr=0.80,
+            wfpp=20.0,
+            source_type="real_hw_archival_scan",
+            visual_severity="V2",
+        )
+        photo = _make_page(
+            "hwm_photo_1",
+            paired_anchor_id="anchor_hw1",
+            s_note=0.60,
+            s_struct=0.60,
+            s_expr=0.60,
+            wfpp=40.0,
+            source_type="real_hw_phone_photo",
+            visual_severity="V4",
+        )
+        res_clean = compute_page_quality(clean)
+        res_photo = compute_page_quality(photo)
+        deltas = compute_paired_deltas([res_clean, res_photo])
+        expected = res_photo.q_score - res_clean.q_score
+        self.assertIsNotNone(deltas["delta_hwm_photo"])
+        self.assertAlmostEqual(deltas["delta_hwm_photo"], expected, places=4)
+        self.assertLess(deltas["delta_hwm_photo"], 0.0)
+
+    def test_delta_hwm_photo_by_visual_severity_fallback(self) -> None:
+        clean = _make_page(
+            "hwm_v1",
+            paired_anchor_id="anchor_hw2",
+            s_note=0.85,
+            s_struct=0.85,
+            s_expr=0.85,
+            wfpp=15.0,
+            source_type="northstar_eval_pack_125p",
+            visual_severity="V1",
+        )
+        photo = _make_page(
+            "hwm_v4",
+            paired_anchor_id="anchor_hw2",
+            s_note=0.55,
+            s_struct=0.55,
+            s_expr=0.55,
+            wfpp=45.0,
+            source_type="northstar_eval_pack_125p",
+            visual_severity="V4",
+        )
+        res_clean = compute_page_quality(clean)
+        res_photo = compute_page_quality(photo)
+        deltas = compute_paired_deltas([res_clean, res_photo])
+        self.assertIsNotNone(deltas["delta_hwm_photo"])
+        self.assertAlmostEqual(
+            deltas["delta_hwm_photo"],
+            res_photo.q_score - res_clean.q_score,
+            places=4,
+        )
+
+    def test_delta_hwm_photo_none_without_clean_photo_pair(self) -> None:
+        p1 = _make_page(
+            "hwm_a",
+            paired_anchor_id="anchor_same",
+            source_type="iiif_archival_scan",
+            visual_severity="V2",
+        )
+        p2 = _make_page(
+            "hwm_b",
+            paired_anchor_id="anchor_same",
+            source_type="iiif_archival_scan",
+            visual_severity="V2",
+        )
+        deltas = compute_paired_deltas([compute_page_quality(p1), compute_page_quality(p2)])
+        self.assertIsNone(deltas["delta_hwm_photo"])
+
+    def test_from_dict_preserves_v03_and_v02_compatibility(self) -> None:
+        v02_dict = {
+            "page_id": "p_v02",
+            "domain": "HWM",
+            "s_note": 0.7,
+            "s_struct": 0.7,
+            "s_expr": 0.7,
+            "wfpp": 10.0,
+            "transcribe_cost": 100.0,
+        }
+        pm_v02 = PageMetrics.from_dict(v02_dict)
+        self.assertIsNone(pm_v02.source_type)
+        self.assertIsNone(pm_v02.visual_severity)
+
+        v03_dict = dict(v02_dict, source_type="hwm_photo", visual_severity="V4")
+        pm_v03 = PageMetrics.from_dict(v03_dict)
+        self.assertEqual(pm_v03.source_type, "hwm_photo")
+        self.assertEqual(pm_v03.visual_severity, "V4")
+
+
+class TestCfrByReasonAndExprSplit(unittest.TestCase):
+    """Verify cfr_by_reason aggregation and s_expr_music/s_expr_text surfacing."""
+
+    def test_cfr_by_reason_in_build_report(self) -> None:
+        pages = [
+            # Clean CDR page
+            _make_page("p_cdr", work_id="w_cdr", domain="CDR"),
+            # Unparseable ALS page
+            _make_page("p_als", work_id="w_als", domain="ALS", parseable=False),
+            # Dropped system + structural collapse on RWP page
+            _make_page(
+                "p_rwp",
+                work_id="w_rwp",
+                domain="RWP",
+                k_dropped_systems=1,
+                bsvr=0.30,
+            ),
+            # Hallucination loop on HWM page
+            _make_page(
+                "p_hwm",
+                work_id="w_hwm",
+                domain="HWM",
+                n_gt=50,
+                n_pred=90,
+                has_repetition_loop=True,
+            ),
+            # Negative control (must be excluded from cfr_by_reason denominator)
+            _make_page(
+                "nc_1",
+                work_id="w_nc",
+                domain="CDR",
+                tier="T0",
+                n_gt=0,
+                n_pred=10,
+                m_gt=0,
+                m_pred=2,
+                transcribe_cost=0.0,
+                wfpp=10.0,
+            ),
+        ]
+        rep = build_report(pages, system_name="v03-test", n_boot=20)
+        self.assertEqual(validate_report(rep), [])
+
+        cfr_by_reason = rep["layer4_forensic_pack"]["cfr_by_reason"]
+        for key in CF_REASON_KEYS:
+            self.assertIn(key, cfr_by_reason)
+        self.assertAlmostEqual(cfr_by_reason["unparseable"], 0.25, places=4)
+        self.assertAlmostEqual(cfr_by_reason["empty_output"], 0.0, places=4)
+        self.assertAlmostEqual(cfr_by_reason["dropped_system"], 0.25, places=4)
+        self.assertAlmostEqual(cfr_by_reason["hallucination_loop"], 0.25, places=4)
+        self.assertAlmostEqual(cfr_by_reason["structural_collapse"], 0.25, places=4)
+
+    def test_axes_macro_surfaces_expr_split_and_preserves_s_expr(self) -> None:
+        pages_with_split = [
+            _make_page(
+                f"p_{d}",
+                work_id=f"w_{d}",
+                domain=d,
+                s_expr=0.70,
+                s_expr_music=0.85,
+                s_expr_text=0.40,
+            )
+            for d in ("CDR", "ALS", "RWP", "HWM")
+        ]
+        rep = build_report(pages_with_split, system_name="expr-split", n_boot=20)
+        self.assertEqual(validate_report(rep), [])
+        ax = rep["layer1_headline"]["axes_macro"]
+        self.assertAlmostEqual(ax["s_expr"], 0.70, places=4)
+        self.assertAlmostEqual(ax["s_expr_music"], 0.85, places=4)
+        self.assertAlmostEqual(ax["s_expr_text"], 0.40, places=4)
+
+        # Legacy pages without s_expr_music / s_expr_text still validate cleanly
+        pages_legacy = [
+            _make_page(f"p_leg_{d}", work_id=f"w_leg_{d}", domain=d, s_expr=0.75)
+            for d in ("CDR", "ALS", "RWP", "HWM")
+        ]
+        rep_legacy = build_report(pages_legacy, system_name="legacy-v02", n_boot=20)
+        self.assertEqual(validate_report(rep_legacy), [])
+        ax_leg = rep_legacy["layer1_headline"]["axes_macro"]
+        self.assertAlmostEqual(ax_leg["s_expr"], 0.75, places=4)
+        self.assertIsNone(ax_leg["s_expr_music"])
+        self.assertIsNone(ax_leg["s_expr_text"])
+
+
+class TestV03SchemasAndBackwardCompat(unittest.TestCase):
+    """Verify v0.3 JSON schema additions and v0.2 manifest backward compatibility."""
+
+    def test_page_metadata_schema_has_optional_era_and_capture_artifacts(self) -> None:
+        schema = json.loads(
+            (REPO_ROOT / "schemas" / "page_metadata.schema.json").read_text(encoding="utf-8")
+        )
+        props = schema["properties"]
+        required = set(schema["required"])
+
+        self.assertIn("era", props)
+        self.assertNotIn("era", required)
+        self.assertEqual(props["era"]["enum"], ["<=18c", "19c", "20c_21c", None])
+
+        self.assertIn("capture_artifacts", props)
+        self.assertNotIn("capture_artifacts", required)
+        self.assertEqual(props["capture_artifacts"]["type"], "array")
+        self.assertTrue(props["capture_artifacts"]["uniqueItems"])
+
+    def test_report_schema_has_v03_fields(self) -> None:
+        schema = json.loads(
+            (REPO_ROOT / "schemas" / "report.schema.json").read_text(encoding="utf-8")
+        )
+        pd_props = schema["properties"]["layer2_matrix_and_deltas"]["properties"]["paired_deltas"]["properties"]
+        self.assertIn("delta_hwm_photo", pd_props)
+        self.assertEqual(pd_props["delta_hwm_photo"]["minimum"], -100)
+        self.assertEqual(pd_props["delta_hwm_photo"]["maximum"], 100)
+
+        l4_props = schema["properties"]["layer4_forensic_pack"]["properties"]
+        self.assertIn("cfr_by_reason", l4_props)
+        self.assertIn("metadata_slices", l4_props)
+        for reason in CF_REASON_KEYS:
+            self.assertIn(reason, l4_props["cfr_by_reason"]["properties"])
+
+        ax_props = schema["properties"]["layer1_headline"]["properties"]["axes_macro"]["properties"]
+        self.assertIn("s_expr", ax_props)
+        self.assertIn("s_expr_music", ax_props)
+        self.assertIn("s_expr_text", ax_props)
+
+    def test_v02_and_v03_manifests_both_validate(self) -> None:
+        base_page = {
+            "page_id": "p1",
+            "work_id": "w1",
+            "split": "dev-v1",
+            "domain": "HWM",
+            "complexity_tier": "T2",
+            "visual_tier": "H",
+            "visual_severity": "V3",
+            "repertoire_stratum": "T1.1",
+            "staff_space_px": {"median": 12.0},
+            "geometry": {"rotation_deg": 0.0, "keystone_x_deg": 0.0, "keystone_y_deg": 0.0},
+            "photometry": {"weber_contrast": 0.7, "illumination_gradient_ev": 0.2},
+            "optics_codec": {"blur_sigma_px": 0.5, "bit_depth": 8, "codec": "png"},
+            "provenance": {"source_type": "hwm_scan", "gt_verification": "born_digital_canonical"},
+            "license": {"music_license": "CC0-1.0", "image_license": "CC0-1.0"},
+        }
+        v02_manifest = {
+            "schema_version": "1.0.0",
+            "benchmark_version": "0.2.0",
+            "split": "dev-v1",
+            "canary": "OMR_NS_V1_CANARY_DO_NOT_TRAIN",
+            "pages": [base_page],
+        }
+        self.assertEqual(validate_manifest(v02_manifest), [])
+
+        v03_page = dict(base_page, era="19c", capture_artifacts=["glare", "page_curl"])
+        v03_manifest = dict(v02_manifest, benchmark_version="0.3.0", pages=[v03_page])
+        self.assertEqual(validate_manifest(v03_manifest), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

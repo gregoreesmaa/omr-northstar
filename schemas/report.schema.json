@@ -55,6 +55,19 @@
           "items": { "type": "string" }
         }
       }
+    },
+    "slice_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["count", "mean_q", "mean_s_note", "mean_s_struct", "mean_s_expr", "cfr"],
+      "properties": {
+        "count": { "type": "integer", "minimum": 1 },
+        "mean_q": { "type": "number", "minimum": 0, "maximum": 100 },
+        "mean_s_note": { "type": "number", "minimum": 0, "maximum": 1 },
+        "mean_s_struct": { "type": "number", "minimum": 0, "maximum": 1 },
+        "mean_s_expr": { "type": "number", "minimum": 0, "maximum": 1 },
+        "cfr": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
     }
   },
   "properties": {
@@ -166,7 +179,8 @@
           "properties": {
             "delta_engraver": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
             "delta_photo": { "type": ["number", "null"], "minimum": -100, "maximum": 100 },
-            "delta_handwriting": { "type": ["number", "null"], "minimum": -100, "maximum": 100 }
+            "delta_handwriting": { "type": ["number", "null"], "minimum": -100, "maximum": 100 },
+            "delta_hwm_photo": { "type": ["number", "null"], "minimum": -100, "maximum": 100 }
           }
         },
         "adversarial_scorecard": {
@@ -217,6 +231,33 @@
           "type": "array",
           "items": { "$ref": "#/$defs/page_summary" },
           "description": "Optional full per-page score roster enabling paired permutation significance tests in compare(A, B)."
+        },
+        "cfr_by_reason": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "unparseable": { "type": "number", "minimum": 0, "maximum": 1 },
+            "empty_output": { "type": "number", "minimum": 0, "maximum": 1 },
+            "dropped_system": { "type": "number", "minimum": 0, "maximum": 1 },
+            "hallucination_loop": { "type": "number", "minimum": 0, "maximum": 1 },
+            "structural_collapse": { "type": "number", "minimum": 0, "maximum": 1 }
+          },
+          "description": "Fraction of evaluated music pages triggering each catastrophic failure reason."
+        },
+        "metadata_slices": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "by_era": {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/slice_summary" }
+            },
+            "by_capture_artifact": {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/slice_summary" }
+            }
+          },
+          "description": "Optional era and capture_artifacts slice summaries emitted by the evaluation runner."
         },
         "efficiency_telemetry": {
           "type": "object",
