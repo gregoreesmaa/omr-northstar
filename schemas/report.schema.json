@@ -137,7 +137,8 @@
             "s_expr": { "type": "number", "minimum": 0, "maximum": 1 },
             "s_play": { "type": "number", "minimum": 0, "maximum": 1 },
             "s_expr_music": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
-            "s_expr_text": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
+            "s_expr_text": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "s_expr_text_nonempty": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
           }
         },
         "human_utility": {

@@ -696,6 +696,82 @@ class TestHardeningAndSpecCompliance(unittest.TestCase):
         self.assertEqual(nc["nc_minor_fp_pages"], 1)
         self.assertEqual(nc["nc_runaway_fp_pages"], 1)
 
+    def test_s_expr_text_nonempty_excludes_empty_gt_text_and_nc_pages(self) -> None:
+        """s_expr_text_nonempty averages strictly over non-NC pages with >= 1 GT text item."""
+        from omr_northstar.cer import score_musicxml_pair
+        from omr_northstar.validate import validate_report
+
+        # 1) Direct PageMetrics aggregation test:
+        #    2 pages with GT text (s_expr_text = 0.0 and 0.4 -> mean 0.20),
+        #    2 empty-text pages (n_gt_text=0, s_expr_text = 1.0 -> pulls s_expr_text up to 0.60),
+        #    1 NC page (excluded from both).
+        pages = [
+            PageMetrics(
+                "p_txt1", "w1", "CDR", "T1", 0.9, 0.9, 0.6, 0.9, 5.0, 100.0,
+                n_gt=20, n_pred=20, m_gt=4, m_pred=4,
+                s_expr_music=0.9, s_expr_text=0.0, n_gt_text=5,
+            ),
+            PageMetrics(
+                "p_txt2", "w2", "ALS", "T1", 0.9, 0.9, 0.7, 0.9, 5.0, 100.0,
+                n_gt=20, n_pred=20, m_gt=4, m_pred=4,
+                s_expr_music=0.9, s_expr_text=0.4, n_gt_text=3,
+            ),
+            PageMetrics(
+                "p_empty1", "w3", "RWP", "T1", 0.9, 0.9, 0.9, 0.9, 5.0, 100.0,
+                n_gt=20, n_pred=20, m_gt=4, m_pred=4,
+                s_expr_music=0.9, s_expr_text=1.0, n_gt_text=0,
+            ),
+            PageMetrics(
+                "p_empty2", "w4", "HWM", "T1", 0.9, 0.9, 0.9, 0.9, 5.0, 100.0,
+                n_gt=20, n_pred=20, m_gt=4, m_pred=4,
+                s_expr_music=0.9, s_expr_text=1.0, n_gt_text=0,
+            ),
+            PageMetrics(
+                "nc0", "wn0", "CDR", "T0", 1.0, 1.0, 1.0, 1.0, 0.0, 0.0,
+                n_gt=0, n_pred=0, m_gt=0, m_pred=0,
+                s_expr_music=1.0, s_expr_text=1.0, n_gt_text=2,
+            ),
+        ]
+        rep = build_report(pages, system_name="nonempty-text-sys", n_boot=20)
+        self.assertEqual(validate_report(rep), [])
+        ax = rep["layer1_headline"]["axes_macro"]
+        self.assertAlmostEqual(ax["s_expr_text"], 0.6, places=4)
+        self.assertAlmostEqual(ax["s_expr_text_nonempty"], 0.2, places=4)
+
+        # 2) End-to-end MusicXML pair scoring populates n_gt_text accurately.
+        xml_no_text = """<?xml version="1.0" encoding="UTF-8"?>
+        <score-partwise version="3.1">
+          <part-list><score-part id="P1"><part-name>P1</part-name></score-part></part-list>
+          <part id="P1"><measure number="1">
+            <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+            <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note>
+          </measure></part>
+        </score-partwise>"""
+        xml_with_text = """<?xml version="1.0" encoding="UTF-8"?>
+        <score-partwise version="3.1">
+          <part-list><score-part id="P1"><part-name>P1</part-name></score-part></part-list>
+          <part id="P1"><measure number="1">
+            <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+            <direction><direction-type><words>Allegro</words></direction-type></direction>
+            <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note>
+          </measure></part>
+        </score-partwise>"""
+        pm_empty = score_musicxml_pair(
+            xml_no_text, xml_no_text, page_id="e1", work_id="we1", domain="CDR"
+        )
+        pm_missed_text = score_musicxml_pair(
+            xml_no_text, xml_with_text, page_id="t1", work_id="wt1", domain="ALS"
+        )
+        self.assertEqual(pm_empty.n_gt_text, 0)
+        self.assertEqual(pm_empty.s_expr_text, 1.0)
+        self.assertEqual(pm_missed_text.n_gt_text, 1)
+        self.assertEqual(pm_missed_text.s_expr_text, 0.0)
+        rep2 = build_report([pm_empty, pm_missed_text], system_name="e2e-text", n_boot=20)
+        self.assertEqual(validate_report(rep2), [])
+        ax2 = rep2["layer1_headline"]["axes_macro"]
+        self.assertAlmostEqual(ax2["s_expr_text"], 0.5, places=4)
+        self.assertAlmostEqual(ax2["s_expr_text_nonempty"], 0.0, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

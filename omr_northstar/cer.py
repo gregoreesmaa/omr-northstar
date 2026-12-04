@@ -428,6 +428,7 @@ class CERAlignmentResult:
     error_buckets: dict[str, float] = field(default_factory=dict)
     s_expr_music: float = 1.0
     s_expr_text: float = 1.0
+    n_gt_text: int = 0
     f1_volta: float = 1.0
     f1_figured_bass: float = 1.0
     f1_pedal: float = 1.0
@@ -3008,6 +3009,7 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         error_buckets=error_buckets,
         s_expr_music=s_expr_music,
         s_expr_text=s_expr_text,
+        n_gt_text=int(expr_counts["text"][2]),
         f1_volta=f1_volta,
         f1_figured_bass=f1_figured_bass,
         f1_pedal=f1_pedal,
@@ -3045,6 +3047,15 @@ def score_musicxml_pair(
             k: (100.0 if k == "hallucination_truncation_pct" else 0.0)
             for k in ERROR_BUCKET_KEYS
         }
+        gt_n_text = sum(
+            sum(len(n.lyrics) for n in m.notes)
+            + sum(
+                1
+                for d in m.directions
+                if d.kind in ("harmony", "tempo", "rehearsal", "words")
+            )
+            for m in gt_score.measures
+        )
         return PageMetrics(
             page_id=page_id,
             work_id=work_id,
@@ -3070,6 +3081,7 @@ def score_musicxml_pair(
             latency_s=latency_s,
             s_expr_music=0.0,
             s_expr_text=0.0,
+            n_gt_text=gt_n_text,
         )
 
     res = align_and_score_cer(pred_score, raw_gt)
@@ -3098,4 +3110,5 @@ def score_musicxml_pair(
         latency_s=latency_s,
         s_expr_music=res.s_expr_music,
         s_expr_text=res.s_expr_text,
+        n_gt_text=res.n_gt_text,
     )

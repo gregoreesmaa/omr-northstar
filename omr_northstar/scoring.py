@@ -105,6 +105,7 @@ class PageMetrics:
     latency_s: float | None = None
     s_expr_music: float | None = None
     s_expr_text: float | None = None
+    n_gt_text: int | None = None
     source_type: str | None = None
     visual_severity: str | None = None
 
@@ -126,6 +127,10 @@ class PageMetrics:
             _require_finite("s_expr_music", self.s_expr_music)
         if self.s_expr_text is not None:
             _require_finite("s_expr_text", self.s_expr_text)
+        if self.n_gt_text is not None and self.n_gt_text < 0:
+            raise ValueError(
+                f"n_gt_text must be non-negative (>= 0), got {self.n_gt_text!r}."
+            )
         if self.error_buckets is not None:
             for k, v in self.error_buckets.items():
                 _require_finite(f"error_buckets[{k!r}]", v)
@@ -167,6 +172,11 @@ class PageMetrics:
             s_expr_text=(
                 float(data["s_expr_text"])
                 if data.get("s_expr_text") is not None
+                else None
+            ),
+            n_gt_text=(
+                int(data["n_gt_text"])
+                if data.get("n_gt_text") is not None
                 else None
             ),
             source_type=(
@@ -892,6 +902,7 @@ def build_report(
         "s_play": round(s_play_m, 4),
         "s_expr_music": None,
         "s_expr_text": None,
+        "s_expr_text_nonempty": None,
     }
     expr_music_vals = [r.page.s_expr_music for r in results if r.page.s_expr_music is not None]
     if expr_music_vals:
@@ -899,6 +910,17 @@ def build_report(
     expr_text_vals = [r.page.s_expr_text for r in results if r.page.s_expr_text is not None]
     if expr_text_vals:
         axes_macro["s_expr_text"] = round(sum(expr_text_vals) / len(expr_text_vals), 4)
+    expr_text_nonempty_vals = [
+        r.page.s_expr_text
+        for r in results
+        if r.page.s_expr_text is not None
+        and r.page.n_gt_text is not None
+        and r.page.n_gt_text >= 1
+    ]
+    if expr_text_nonempty_vals:
+        axes_macro["s_expr_text_nonempty"] = round(
+            sum(expr_text_nonempty_vals) / len(expr_text_nonempty_vals), 4
+        )
 
     # Layer 4: Catastrophic Failure Rate by reason across music pages
     cf_reason_counts: dict[str, int] = {k: 0 for k in CF_REASON_KEYS}
