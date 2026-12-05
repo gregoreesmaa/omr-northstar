@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to **OMR-NorthStar** are documented in this file.
+This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.0.0] - 2026-12-05
+
+### Added
+- **End-to-end directory CLI (`omr-northstar eval-dir`)**: evaluate a directory of predicted `.musicxml`, `.xml`, `.mxl`, `.empty.json`, or `.abstain` files directly against a split manifest with per-page crash isolation (`parseable=False`, `CF=1`) and atomic `*.tmp` + `os.replace` JSON output.
+- **Blind decontamination CLI (`omr-northstar decontam`)**: build salted symbolic 8-gram scrubbing indices and audit candidate training corpora for overlap without exposing sealed test notation.
+- **Explicit `PageMetrics.is_negative_control` flag**: ensures blank-staff negative-control pages with `<measure>` tags (such as `ns-pilot-006.musicxml`) are routed strictly to `nc_gate` and never misclassified into music strata.
+- **Optional `provenance` object in `schemas/report.schema.json` and `validate_report()`**: records `manifest_sha256`, `scorer_version`, `git_sha`, `seed`, `export_backend`, `py_fallback_count`, and `rust_pages` without violating `additionalProperties: false`.
+- **v0.3 forensic telemetry**: `s_expr_music`, `s_expr_text`, `s_expr_text_nonempty`, `delta_hwm_photo`, `cfr_by_reason`, and `metadata_slices` (`by_era`, `by_capture_artifact`).
+- **OSS & CI polish**: GitHub Actions CI matrix (Python 3.10–3.12), `CITATION.cff`, `CHANGELOG.md`, PEP 561 `omr_northstar/py.typed`, and `[project.urls]` in `pyproject.toml`.
+
+### Changed
+- **Anti-gaming NC-Gate hardening**: `compute_negative_control_metrics()` returns `nc_pass=False` (`status="INCONCLUSIVE"`) when `n_pages == 0` unless `allow_empty_nc=True` is explicitly set; `validate_report()` now enforces `ns_nc == ns_score * (1 - 0.25 * nmhr)` arithmetic and `nc_pass` consistency.
+- **Strict pairwise regression diffing (`compare_reports`)**: fails comparison (`passed=False`) on `nc_pass` regression (`True -> False`), `split_mismatch`, or page-set mismatch (`n_only_a > 0` / `n_only_b > 0`) in strict/default mode.
+- **Strict missing-tier scoring on test splits**: `build_report(..., strict_missing_tiers=...)` defaults to `True` on `test*` splits in the CLI (`--allow-missing-tiers` dev override).
+- **Normalized CDR engraver cap**: `validate_page_records()` strips trailing parenthetical font suffixes (e.g., `MuseScore 4 (Leland)` → `MuseScore 4`) before enforcing the 15% CDR engraver cap.
+- **Repeat & volta barline fidelity**: `cer.py` includes `repeat_start`, `repeat_end`, and `volta` in barline matching.
+
+### Security
+- **`.mxl` zip-bomb DoS guard**: `cer.parse_musicxml_file()` and `read_musicxml_text()` enforce a 32 MiB uncompressed size cap on both zip header metadata and streamed decompressed bytes.
+
+## [0.3.0] - 2026-11-28
+
+### Added
+- v0.3 extended CER sub-metrics (`f1_volta`, `f1_figured_bass`, `f1_pedal`, `f1_measure_repeat`, `f1_tremolo`, `f1_notehead`, `f1_slash`, `f1_transpose`, `f1_part_name`, `f1_instrument_name`).
+- `era` and `capture_artifacts` optional metadata fields in `schemas/page_metadata.schema.json`.
+- R1 security and validation hardening (`ArithmeticError` guards, 256-staff cap, zero-duration BSVR anti-gaming).
+
+## [0.1.0] - 2026-11-10
+
+### Added
+- Initial public release of OMR-NorthStar specifications, Draft 2020-12 JSON Schemas, 12-page CC0 pilot fixture pack, and zero-dependency deterministic reference scorer.

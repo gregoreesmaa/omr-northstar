@@ -32,6 +32,13 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 
+[project.urls]
+Homepage = "https://github.com/gregoreesmaa/omr-northstar"
+Repository = "https://github.com/gregoreesmaa/omr-northstar"
+Issues = "https://github.com/gregoreesmaa/omr-northstar/issues"
+Changelog = "https://github.com/gregoreesmaa/omr-northstar/blob/main/CHANGELOG.md"
+Dataset = "https://huggingface.co/datasets/gregoreesmaa/omr-northstar-v0.1"
+
 [project.scripts]
 omr-northstar = "omr_northstar.cli:main"
 

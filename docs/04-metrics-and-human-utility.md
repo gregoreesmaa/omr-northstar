@@ -172,3 +172,22 @@ Missing complexity tiers score $Q_t = 0.0$ and $\text{CFR}_t = 1.0$, enforcing t
 | Clean-only specialist | `(98, 92, 35, 10)` | `0.60` | `42.15` | **`23.88`** (~23.9) |
 | Printed+Photo strong, HW weak | `(95, 88, 80, 30)` | `0.25` | `66.93` | **`50.48`** (~50.5) |
 | Balanced universal system | `(90, 84, 76, 68)` | `0.04` | `79.06` | **`74.77`** (~74.8) |
+
+---
+
+## 5. v0.3 Forensic Telemetry & Provenance Extensions
+
+To diagnose *why* a system loses points without perturbing the headline `NS` formula, v0.3 reports surface additive diagnostic telemetry across Layers 1, 2, 4, and top-level `provenance`:
+
+- **Expressive Split (`layer1_headline.axes_macro`):**
+  - `s_expr_music` — Macro-average F1 over musical expressive layers (`tie_slur`, mid-piece `ctx` changes, `dyn`, `art`), isolating musical expression from OCR text.
+  - `s_expr_text` — Macro-average F1 over textual/symbolic layers (`lyrics`, `harmony`, `tempo`, `rehearsal`, `words`) across all music pages.
+  - `s_expr_text_nonempty` — Same as `s_expr_text`, restricted strictly to non-NC pages containing `>= 1` ground-truth text item (`n_gt_text >= 1`), avoiding dilution by text-free instrumental pages.
+- **Paired HWM Photo Robustness Delta (`layer2_matrix_and_deltas.paired_deltas.delta_hwm_photo`):**
+  - Mean `Q(HWM_photo) - Q(HWM_clean)` across paired handwritten manuscript pages sharing a `paired_anchor_id`, partitioned by `source_type` (e.g., phone/camera/degraded vs archival scan) or `visual_severity` (`V1`/`V2` vs `V3`/`V4`).
+- **Catastrophic Failure Attribution (`layer4_forensic_pack.cfr_by_reason`):**
+  - Fraction of evaluated music pages triggering each of the 5 CF triggers (`unparseable`, `empty_output`, `dropped_system`, `hallucination_loop`, `structural_collapse`).
+- **Era & Capture-Artifact Slices (`layer4_forensic_pack.metadata_slices`):**
+  - Optional per-`era` (`<=18c`, `19c`, `20c_21c`) and per-`capture_artifacts` slice summaries (`count`, `mean_q`, `mean_s_note`, `mean_s_struct`, `mean_s_expr`, `cfr`) aligned with `page_metadata.schema.json`.
+- **Evaluation Provenance (`provenance`):**
+  - Optional top-level object recording `manifest_sha256`, `scorer_version`, `git_sha`, `seed`, `export_backend`, `py_fallback_count`, and `rust_pages` for reproducible and honest reporting of export pipelines.

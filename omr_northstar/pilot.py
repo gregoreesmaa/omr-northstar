@@ -259,6 +259,7 @@ def run_oracle_baseline(pilot_dir: str | pathlib.Path) -> dict[str, Any]:
             tier=tier,
         )
 
+        is_nc = bool(rec.get("is_negative_control", False))
         page_metrics.append(
             PageMetrics(
                 page_id=page_id,
@@ -273,12 +274,12 @@ def run_oracle_baseline(pilot_dir: str | pathlib.Path) -> dict[str, Any]:
                 transcribe_cost=summary["transcribe_cost"],
                 parseable=parseable,
                 n_gt=summary["n_notes"],
-                n_pred=summary["n_notes"],
+                n_pred=0 if is_nc else summary["n_notes"],
                 k_dropped_systems=0,
                 has_repetition_loop=False,
                 bsvr=1.0,
                 m_gt=summary["m_gt"],
-                m_pred=summary["m_gt"],
+                m_pred=0 if is_nc else summary["m_gt"],
                 paired_anchor_id=rec.get("paired_anchor_id"),
                 engraver=_extract_engraver(rec),
                 error_buckets={
@@ -292,6 +293,7 @@ def run_oracle_baseline(pilot_dir: str | pathlib.Path) -> dict[str, Any]:
                     "annotation_contamination_pct": 0.0,
                 },
                 latency_s=0.05,
+                is_negative_control=is_nc,
             )
         )
 
@@ -377,11 +379,14 @@ def run_degraded_baseline(
         has_loop = False
         bsvr = max(0.55, min(1.0, s_struct + 0.06))
 
+        is_nc = bool(rec.get("is_negative_control", False))
         # Negative-control blank staff: clean-strong system avoids hallucinating notes on ALS
-        if n_gt == 0 and n_pred == 0:
+        if is_nc or (n_gt == 0 and n_pred == 0):
             s_note, s_struct, s_expr, s_play = 1.0, 0.95, 0.94, 1.0
             wfpp = 0.0
             n_pred = 0
+            if is_nc:
+                m_pred = 0
 
         # Simulate realistic catastrophic repetition loop on brutal T5 HWM page
         if domain == "HWM" and tier == "T5":
@@ -459,6 +464,7 @@ def run_degraded_baseline(
                 engraver=engraver,
                 error_buckets=buckets,
                 latency_s=round(rng.uniform(0.85, 2.40), 3),
+                is_negative_control=is_nc,
             )
         )
 

@@ -283,9 +283,24 @@
         "nc_runaway_fp_pages": { "type": "integer", "minimum": 0 },
         "nmhr": { "type": "number", "minimum": 0, "maximum": 1 },
         "nc_pass": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["PASS", "FAIL", "INCONCLUSIVE"] },
         "ns_nc": { "type": "number", "minimum": 0, "maximum": 100 }
       },
       "description": "Optional top-level Negative-Control Gate (NC-Gate) summary."
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "manifest_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-fA-F]{64}$" },
+        "scorer_version": { "type": ["string", "null"], "minLength": 1 },
+        "git_sha": { "type": ["string", "null"], "minLength": 1 },
+        "seed": { "type": ["integer", "null"] },
+        "export_backend": { "type": ["string", "null"], "minLength": 1 },
+        "py_fallback_count": { "type": ["integer", "null"], "minimum": 0 },
+        "rust_pages": { "type": ["integer", "null"], "minimum": 0 }
+      },
+      "description": "Optional evaluation provenance and export backend telemetry (e.g. Rust vs py_fallback)."
     },
     "stress_tests": {
       "type": "object",

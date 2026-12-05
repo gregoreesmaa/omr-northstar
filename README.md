@@ -84,9 +84,17 @@ cd omr-northstar
 pip install -e .
 python -m unittest discover -s tests -v
 
-# 3. Score predictions, compare two systems with permutation tests, or validate manifests
+# 3. Evaluate a directory of MusicXML/MXL predictions directly against a manifest
+omr-northstar eval-dir \
+  --manifest ./pilot_dev_v0_1/manifest.json \
+  --pred-dir ./pilot_dev_v0_1/gt \
+  --out report_oracle.json
+
+# 4. Score pre-computed page JSON, compare two systems, run decontamination, or validate
 python -m omr_northstar score path/to/results.json --json-out report_a.json --include-per-page
 python -m omr_northstar compare report_a.json report_b.json --n-perm 1000 --seed 42
+python -m omr_northstar decontam --build-index ./pilot_dev_v0_1/gt --out scrub_index.json
+python -m omr_northstar decontam --index scrub_index.json --candidate-dir path/to/train_xml
 python -m omr_northstar validate-manifest ./omr-northstar-v0.1/manifest.json
 python -m omr_northstar validate-splits path/to/dev_manifest.json path/to/test_manifest.json
 python -m omr_northstar validate-report report_a.json

@@ -108,6 +108,7 @@ class PageMetrics:
     n_gt_text: int | None = None
     source_type: str | None = None
     visual_severity: str | None = None
+    is_negative_control: bool = False
 
     def __post_init__(self) -> None:
         _require_finite("s_note", self.s_note)
@@ -189,7 +190,13 @@ class PageMetrics:
                 if data.get("visual_severity") is not None
                 else None
             ),
+            is_negative_control=bool(data.get("is_negative_control", False)),
         )
+
+
+def is_negative_control_page(page: PageMetrics) -> bool:
+    """Return True if a page is a negative-control page (explicit flag or n_gt==0 & m_gt==0)."""
+    return bool(page.is_negative_control) or (page.n_gt == 0 and page.m_gt == 0)
 
 
 @dataclass(frozen=True)
@@ -730,12 +737,17 @@ def compute_prior_hallucination_rate(
 
 def compute_negative_control_metrics(
     neg_pages: Sequence[PageMetrics],
+    *,
+    allow_empty_nc: bool = False,
 ) -> dict[str, Any]:
     """Compute dedicated Negative-Control Gate (NC-Gate) metrics (Spec Section 2.4).
 
-    A negative-control page (n_gt == 0 and m_gt == 0) fails if it is unparseable
-    or if n_pred != 0 or m_pred != 0 (catching rest-only hallucinations, note
-    hallucinations, negative-count anomalies, and unparseable output gaming).
+    A negative-control page fails if it is unparseable or if n_pred != 0 or
+    m_pred != 0 (catching rest-only hallucinations, note hallucinations,
+    negative-count anomalies, and unparseable output gaming).
+
+    When ``n_pages == 0``, ``nc_pass`` is ``False`` with ``status="INCONCLUSIVE"``
+    to prevent vacuous NC-Gate passes unless ``allow_empty_nc=True`` is explicitly set.
     """
     n_pages = len(neg_pages)
     nc_fp = sum(max(0, p.n_pred) for p in neg_pages)
@@ -745,6 +757,12 @@ def compute_negative_control_metrics(
     nmhr = (failed / n_pages) if n_pages > 0 else 0.0
     nc_minor_fp_pages = sum(1 for p in neg_pages if 1 <= p.n_pred <= 5)
     nc_runaway_fp_pages = sum(1 for p in neg_pages if p.n_pred > 5)
+    if n_pages == 0:
+        nc_pass = bool(allow_empty_nc)
+        status = "PASS" if allow_empty_nc else "INCONCLUSIVE"
+    else:
+        nc_pass = failed == 0
+        status = "PASS" if nc_pass else "FAIL"
     return {
         "n_pages": n_pages,
         "nc_fp": nc_fp,
@@ -752,7 +770,8 @@ def compute_negative_control_metrics(
         "nc_minor_fp_pages": nc_minor_fp_pages,
         "nc_runaway_fp_pages": nc_runaway_fp_pages,
         "nmhr": nmhr,
-        "nc_pass": failed == 0,
+        "nc_pass": nc_pass,
+        "status": status,
     }
 
 
@@ -779,24 +798,32 @@ def build_report(
     telemetry: Mapping[str, Any] | None = None,
     n_boot: int = 1000,
     bootstrap_seed: int = 42,
+    strict_missing_tiers: bool = False,
+    allow_empty_nc: bool = False,
+    provenance: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a canonical 4-layer report.json dictionary.
 
-    Negative-control pages (n_gt == 0 and m_gt == 0) are strictly excluded from
-    Q(P), NS, stratum scores, tier_weighted_ns, axes_macro, and human_utility,
-    and are scored separately under `nc_gate` (Spec Section 2.4).
+    Negative-control pages (explicit ``is_negative_control=True`` or legacy
+    ``n_gt == 0 and m_gt == 0``) are strictly excluded from Q(P), NS, stratum
+    scores, tier_weighted_ns, axes_macro, and human_utility, and are scored
+    separately under ``nc_gate`` (Spec Section 2.4).
     """
-    neg_pages = [p for p in pages if p.n_gt == 0 and p.m_gt == 0]
-    music_pages = [p for p in pages if not (p.n_gt == 0 and p.m_gt == 0)]
+    neg_pages = [p for p in pages if is_negative_control_page(p)]
+    music_pages = [p for p in pages if not is_negative_control_page(p)]
 
     results = [compute_page_quality(p) for p in music_pages]
     stratum_scores, stratum_cfr = compute_stratum_scores(results)
     ns = compute_northstar_score(stratum_scores, stratum_cfr)
     ns_ci = compute_ns_bootstrap_ci(results, n_boot=n_boot, seed=bootstrap_seed)
-    tier_weighted_ns = compute_tier_weighted_ns(results)
+    tier_weighted_ns = compute_tier_weighted_ns(
+        results, strict_missing_tiers=strict_missing_tiers
+    )
     paired_deltas = compute_paired_deltas(results)
 
-    nc_metrics = compute_negative_control_metrics(neg_pages)
+    nc_metrics = compute_negative_control_metrics(
+        neg_pages, allow_empty_nc=allow_empty_nc
+    )
     ns_nc = ns.ns_score * (1.0 - 0.25 * nc_metrics["nmhr"])
     nc_gate = {
         "n_pages": nc_metrics["n_pages"],
@@ -806,6 +833,7 @@ def build_report(
         "nc_runaway_fp_pages": nc_metrics["nc_runaway_fp_pages"],
         "nmhr": round(nc_metrics["nmhr"], 4),
         "nc_pass": nc_metrics["nc_pass"],
+        "status": nc_metrics["status"],
         "ns_nc": round(ns_nc, 4),
     }
 
@@ -932,7 +960,7 @@ def build_report(
         for k in cf_reason_counts
     }
 
-    return {
+    report: dict[str, Any] = {
         "schema_version": "1.0.0",
         "benchmark_version": benchmark_version,
         "split": split,
@@ -976,3 +1004,6 @@ def build_report(
             "efficiency_telemetry": eff,
         },
     }
+    if provenance is not None:
+        report["provenance"] = dict(provenance)
+    return report

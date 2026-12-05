@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+title: "OMR-NorthStar: Unified Real-World Benchmark and Deterministic Reference Scorer for Optical Music Recognition"
+message: "If you use OMR-NorthStar in your research or evaluation, please cite it using the metadata below."
+type: software
+version: "1.0.0"
+license: MIT
+repository-code: "https://github.com/gregoreesmaa/omr-northstar"
+url: "https://huggingface.co/datasets/gregoreesmaa/omr-northstar-v0.1"
+authors:
+  - family-names: Eesmaa
+    given-names: Gregor
+    email: 6941817+gregoreesmaa@users.noreply.github.com
+keywords:
+  - optical-music-recognition
+  - omr
+  - benchmark
+  - musicxml
+  - evaluation

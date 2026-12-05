@@ -117,6 +117,7 @@ def compare_reports(
     seed: int = 42,
     alpha: float = 0.05,
     unpaired_drop_threshold: float | None = 2.0,
+    strict: bool = True,
 ) -> dict[str, Any]:
     """Compare baseline report A against candidate report B (delta = B - A).
 
@@ -314,6 +315,59 @@ def compare_reports(
                         "reason": f"Tier drop on {t} ({delta:+.2f}) exceeds unpaired threshold (-{unpaired_drop_threshold:.2f})",
                     }
                 )
+
+    # Negative-Control Gate regression (True -> False always fails comparison)
+    nc_a = report_a.get("nc_gate")
+    nc_b = report_b.get("nc_gate")
+    if (
+        isinstance(nc_a, Mapping)
+        and isinstance(nc_b, Mapping)
+        and nc_a.get("nc_pass") is True
+        and nc_b.get("nc_pass") is False
+    ):
+        regressions.append(
+            {
+                "scope": "nc_gate",
+                "key": "nc_pass",
+                "score_a": 1.0,
+                "score_b": 0.0,
+                "delta": -1.0,
+                "p_value": None,
+                "significant": True,
+                "reason": "Negative-Control Gate regressed from PASS to FAIL",
+            }
+        )
+
+    # Split / page-set integrity checks (fail in strict/default mode)
+    if strict and split_mismatch:
+        regressions.append(
+            {
+                "scope": "integrity",
+                "key": "split_mismatch",
+                "score_a": None,
+                "score_b": None,
+                "delta": None,
+                "p_value": None,
+                "significant": True,
+                "reason": f"Split mismatch between reports ({split_a!r} vs {split_b!r})",
+            }
+        )
+    if strict and (n_only_a > 0 or n_only_b > 0):
+        regressions.append(
+            {
+                "scope": "integrity",
+                "key": "page_set_mismatch",
+                "score_a": float(len(ids_a)),
+                "score_b": float(len(ids_b)),
+                "delta": float(len(ids_b) - len(ids_a)),
+                "p_value": None,
+                "significant": True,
+                "reason": (
+                    f"Page set mismatch between reports "
+                    f"(n_only_a={n_only_a}, n_only_b={n_only_b})"
+                ),
+            }
+        )
 
     return {
         "system_a": str(report_a.get("system_name", "system-a")),

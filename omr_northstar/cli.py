@@ -3,13 +3,34 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import pathlib
 import sys
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
+from .cer import (
+    _measure_transcribe_cost,
+    _prune_empty_gt_parts,
+    parse_musicxml,
+    read_musicxml_text,
+    score_musicxml_pair,
+)
 from .compare import compare_reports, format_comparison
-from .scoring import DOMAINS, PageMetrics, build_report, compute_page_quality
+from .decontam import (
+    DEFAULT_SCRUB_SALT,
+    build_scrubbing_index,
+    check_corpus_overlap,
+)
+from .scoring import (
+    DOMAINS,
+    ERROR_BUCKET_KEYS,
+    PageMetrics,
+    build_report,
+    compute_page_quality,
+    is_negative_control_page,
+)
 from .validate import (
     PERMISSIVE_LICENSES,
     REQUIRED_PAGE_FIELDS,
@@ -89,6 +110,14 @@ def format_scorecard(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _write_json_atomic(out_path: pathlib.Path, data: Any) -> None:
+    """Write JSON atomically via a sibling .tmp file and os.replace."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_name(out_path.name + ".tmp")
+    tmp_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp_path, out_path)
+
+
 def _cmd_score(args: argparse.Namespace) -> int:
     src = pathlib.Path(args.results_json)
     payload = json.loads(src.read_text(encoding="utf-8-sig"))
@@ -123,17 +152,21 @@ def _cmd_score(args: argparse.Namespace) -> int:
         return 1
 
     pages = [PageMetrics.from_dict(item) for item in raw_pages]
+    strict_missing_tiers = split.startswith("test") and not getattr(
+        args, "allow_missing_tiers", False
+    )
     report = build_report(
         pages,
         system_name=system_name,
         split=split,
         adversarial=adversarial,
         telemetry=telemetry,
+        strict_missing_tiers=strict_missing_tiers,
     )
     if args.include_per_page:
         per_page = []
         for p in pages:
-            if p.n_gt == 0 and p.m_gt == 0:
+            if is_negative_control_page(p):
                 continue
             r = compute_page_quality(p)
             per_page.append(
@@ -153,10 +186,368 @@ def _cmd_score(args: argparse.Namespace) -> int:
     print(format_scorecard(report))
 
     if args.json_out:
-        out_path = pathlib.Path(args.json_out)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        _write_json_atomic(pathlib.Path(args.json_out), report)
     return 0
+
+
+def _resolve_manifest_gt_path(
+    manifest_dir: pathlib.Path,
+    manifest: Mapping[str, Any],
+    rec: Mapping[str, Any],
+    page_id: str,
+) -> pathlib.Path:
+    raw_gt = rec.get("gt_musicxml")
+    if isinstance(raw_gt, str) and raw_gt.strip():
+        gt_p = pathlib.Path(raw_gt)
+        return gt_p if gt_p.is_absolute() else (manifest_dir / gt_p)
+    gt_map = manifest.get("ground_truth_files")
+    if isinstance(gt_map, Mapping) and page_id in gt_map:
+        gt_p = pathlib.Path(str(gt_map[page_id]))
+        return gt_p if gt_p.is_absolute() else (manifest_dir / gt_p)
+    return manifest_dir / "gt" / f"{page_id}.musicxml"
+
+
+def _find_prediction_file(
+    pred_dir: pathlib.Path,
+    page_id: str,
+) -> tuple[str, pathlib.Path] | None:
+    """Locate a prediction artifact for page_id in priority order."""
+    candidates = (
+        ("xml", pred_dir / f"{page_id}.musicxml"),
+        ("xml", pred_dir / f"{page_id}.xml"),
+        ("xml", pred_dir / f"{page_id}.mxl"),
+        ("empty_json", pred_dir / f"{page_id}.empty.json"),
+        ("abstain", pred_dir / f"{page_id}.abstain"),
+    )
+    for kind, path in candidates:
+        if path.is_file():
+            return (kind, path)
+    return None
+
+
+def _make_unparseable_page(
+    *,
+    page_id: str,
+    work_id: str,
+    domain: str,
+    tier: str,
+    gt_tc: float,
+    n_gt: int,
+    m_gt: int,
+    paired_anchor_id: str | None,
+    engraver: str | None,
+    source_type: str | None,
+    visual_severity: str | None,
+    is_negative_control: bool,
+) -> PageMetrics:
+    unparseable_buckets = {
+        k: (100.0 if k == "hallucination_truncation_pct" else 0.0)
+        for k in ERROR_BUCKET_KEYS
+    }
+    return PageMetrics(
+        page_id=page_id,
+        work_id=work_id,
+        domain=domain,
+        tier=tier,
+        s_note=0.0,
+        s_struct=0.0,
+        s_expr=0.0,
+        s_play=0.0,
+        wfpp=max(1.2 * gt_tc, 1.5 if gt_tc == 0.0 else 0.0),
+        transcribe_cost=gt_tc,
+        parseable=False,
+        n_gt=n_gt,
+        n_pred=0,
+        k_dropped_systems=0,
+        has_repetition_loop=False,
+        bsvr=0.0,
+        m_gt=m_gt,
+        m_pred=0,
+        paired_anchor_id=paired_anchor_id,
+        engraver=engraver,
+        error_buckets=unparseable_buckets,
+        s_expr_music=0.0,
+        s_expr_text=0.0,
+        source_type=source_type,
+        visual_severity=visual_severity,
+        is_negative_control=is_negative_control,
+    )
+
+
+def _cmd_eval_dir(args: argparse.Namespace) -> int:
+    manifest_path = pathlib.Path(args.manifest).resolve()
+    pred_dir = pathlib.Path(args.pred_dir)
+    if not manifest_path.is_file():
+        print(f"Error: manifest file not found: {manifest_path}", file=sys.stderr)
+        return 1
+    if not pred_dir.is_dir():
+        print(f"Error: prediction directory not found: {pred_dir}", file=sys.stderr)
+        return 1
+
+    manifest_bytes = manifest_path.read_bytes()
+    manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+    manifest = json.loads(manifest_bytes.decode("utf-8-sig"))
+    if not isinstance(manifest, Mapping) or "pages" not in manifest:
+        print("Error: manifest JSON must be an object containing a 'pages' list.", file=sys.stderr)
+        return 1
+
+    split = args.split if args.split is not None else str(manifest.get("split", "dev-v1"))
+    if not _is_valid_split(split):
+        print(
+            f"Error: invalid split {split!r}. Expected 'dev-v1', 'test-v1', 'fresh', or 'fresh-YYYY'.",
+            file=sys.stderr,
+        )
+        return 1
+
+    system_name = args.system_name or pred_dir.name
+    benchmark_version = str(manifest.get("benchmark_version", "1.0.0"))
+    manifest_dir = manifest_path.parent
+    records = manifest.get("pages", [])
+
+    page_metrics: list[PageMetrics] = []
+    for rec in records:
+        page_id = str(rec["page_id"])
+        work_id = str(rec.get("work_id", page_id))
+        domain = str(rec["domain"])
+        tier = str(rec.get("complexity_tier", rec.get("tier", "T1")))
+        is_nc = bool(rec.get("is_negative_control", False))
+        paired_anchor_id = rec.get("paired_anchor_id")
+        prov_meta = rec.get("provenance")
+        engraver = (
+            prov_meta.get("engraver_or_publisher")
+            if isinstance(prov_meta, Mapping)
+            else rec.get("engraver")
+        )
+        source_type = (
+            str(prov_meta["source_type"])
+            if isinstance(prov_meta, Mapping) and prov_meta.get("source_type") is not None
+            else None
+        )
+        visual_severity = (
+            str(rec["visual_severity"])
+            if rec.get("visual_severity") is not None
+            else None
+        )
+
+        gt_path = _resolve_manifest_gt_path(manifest_dir, manifest, rec, page_id)
+        gt_xml = read_musicxml_text(gt_path)
+        raw_gt = parse_musicxml(gt_xml)
+        gt_score = _prune_empty_gt_parts(raw_gt)
+        gt_tc = float(sum(_measure_transcribe_cost(m) for m in gt_score.measures))
+        effective_nc = is_nc or (gt_score.total_notes == 0 and gt_score.total_measures == 0)
+
+        found = _find_prediction_file(pred_dir, page_id)
+        if found is None:
+            page_metrics.append(
+                _make_unparseable_page(
+                    page_id=page_id,
+                    work_id=work_id,
+                    domain=domain,
+                    tier=tier,
+                    gt_tc=gt_tc,
+                    n_gt=gt_score.total_notes,
+                    m_gt=gt_score.total_measures,
+                    paired_anchor_id=paired_anchor_id,
+                    engraver=engraver,
+                    source_type=source_type,
+                    visual_severity=visual_severity,
+                    is_negative_control=effective_nc,
+                )
+            )
+            continue
+
+        pred_kind, pred_path = found
+        try:
+            if pred_kind in ("empty_json", "abstain"):
+                if pred_kind == "empty_json":
+                    sentinel = json.loads(pred_path.read_text(encoding="utf-8-sig"))
+                    if not isinstance(sentinel, Mapping) or sentinel.get("has_music", False) is not False:
+                        raise ValueError(f"Invalid .empty.json sentinel: {pred_path}")
+                if effective_nc:
+                    pm = PageMetrics(
+                        page_id=page_id,
+                        work_id=work_id,
+                        domain=domain,
+                        tier=tier,
+                        s_note=1.0,
+                        s_struct=1.0,
+                        s_expr=1.0,
+                        s_play=1.0,
+                        wfpp=0.0,
+                        transcribe_cost=0.0,
+                        parseable=True,
+                        n_gt=gt_score.total_notes,
+                        n_pred=0,
+                        k_dropped_systems=0,
+                        has_repetition_loop=False,
+                        bsvr=1.0,
+                        m_gt=gt_score.total_measures,
+                        m_pred=0,
+                        paired_anchor_id=paired_anchor_id,
+                        engraver=engraver,
+                        source_type=source_type,
+                        visual_severity=visual_severity,
+                        is_negative_control=True,
+                    )
+                else:
+                    pm = PageMetrics(
+                        page_id=page_id,
+                        work_id=work_id,
+                        domain=domain,
+                        tier=tier,
+                        s_note=0.0,
+                        s_struct=0.0,
+                        s_expr=0.0,
+                        s_play=0.0,
+                        wfpp=gt_tc,
+                        transcribe_cost=gt_tc,
+                        parseable=True,
+                        n_gt=gt_score.total_notes,
+                        n_pred=0,
+                        k_dropped_systems=0,
+                        has_repetition_loop=False,
+                        bsvr=0.0,
+                        m_gt=gt_score.total_measures,
+                        m_pred=0,
+                        paired_anchor_id=paired_anchor_id,
+                        engraver=engraver,
+                        source_type=source_type,
+                        visual_severity=visual_severity,
+                        is_negative_control=False,
+                    )
+            else:
+                pred_xml = read_musicxml_text(pred_path)
+                pm = score_musicxml_pair(
+                    pred_xml,
+                    gt_xml,
+                    page_id=page_id,
+                    work_id=work_id,
+                    domain=domain,
+                    tier=tier,
+                    paired_anchor_id=paired_anchor_id,
+                    engraver=engraver,
+                    source_type=source_type,
+                    visual_severity=visual_severity,
+                    is_negative_control=effective_nc,
+                )
+        except Exception:
+            pm = _make_unparseable_page(
+                page_id=page_id,
+                work_id=work_id,
+                domain=domain,
+                tier=tier,
+                gt_tc=gt_tc,
+                n_gt=gt_score.total_notes,
+                m_gt=gt_score.total_measures,
+                paired_anchor_id=paired_anchor_id,
+                engraver=engraver,
+                source_type=source_type,
+                visual_severity=visual_severity,
+                is_negative_control=effective_nc,
+            )
+        page_metrics.append(pm)
+
+    strict_missing_tiers = split.startswith("test") and not args.allow_missing_tiers
+    report = build_report(
+        page_metrics,
+        system_name=system_name,
+        split=split,
+        benchmark_version=benchmark_version,
+        n_boot=args.n_boot,
+        bootstrap_seed=args.seed,
+        strict_missing_tiers=strict_missing_tiers,
+        allow_empty_nc=args.allow_empty_nc,
+        provenance={
+            "manifest_sha256": manifest_sha256,
+            "scorer_version": "1.0.0",
+            "seed": args.seed,
+        },
+    )
+    per_page = []
+    for p in page_metrics:
+        if is_negative_control_page(p):
+            continue
+        r = compute_page_quality(p)
+        per_page.append(
+            {
+                "page_id": p.page_id,
+                "work_id": p.work_id,
+                "domain": p.domain,
+                "tier": p.tier,
+                "q_score": round(r.q_score, 4),
+                "wfpp": round(r.effective_wfpp, 4),
+                "ntsr": round(r.ntsr, 4),
+                "catastrophic_failure": r.catastrophic_failure,
+            }
+        )
+    report["layer4_forensic_pack"]["per_page_scores"] = per_page
+
+    print(format_scorecard(report))
+
+    if args.out:
+        _write_json_atomic(pathlib.Path(args.out), report)
+    return 0
+
+
+def _collect_xml_dir(directory: pathlib.Path) -> dict[str, str]:
+    xml_map: dict[str, str] = {}
+    for p in sorted(directory.iterdir()):
+        if not p.is_file():
+            continue
+        low = p.name.lower()
+        if low.endswith((".musicxml", ".xml", ".mxl")):
+            xml_map[p.stem] = read_musicxml_text(p)
+    return xml_map
+
+
+def _cmd_decontam(args: argparse.Namespace) -> int:
+    if args.build_index:
+        src_dir = pathlib.Path(args.build_index)
+        if not src_dir.is_dir():
+            print(f"Error: directory not found: {src_dir}", file=sys.stderr)
+            return 1
+        if not args.out:
+            print("Error: --out is required with --build-index.", file=sys.stderr)
+            return 1
+        xml_map = _collect_xml_dir(src_dir)
+        index = build_scrubbing_index(xml_map, n=args.n, salt=args.salt)
+        _write_json_atomic(pathlib.Path(args.out), index)
+        print(
+            f"OK: built blind scrubbing index for {index['work_count']} work(s) "
+            f"({len(index['hash_to_works'])} unique {args.n}-gram hashes) -> {args.out}"
+        )
+        return 0
+
+    if args.index and args.candidate_dir:
+        index_path = pathlib.Path(args.index)
+        cand_dir = pathlib.Path(args.candidate_dir)
+        if not index_path.is_file():
+            print(f"Error: index file not found: {index_path}", file=sys.stderr)
+            return 1
+        if not cand_dir.is_dir():
+            print(f"Error: candidate directory not found: {cand_dir}", file=sys.stderr)
+            return 1
+        index = json.loads(index_path.read_text(encoding="utf-8-sig"))
+        cand_map = _collect_xml_dir(cand_dir)
+        overlaps = check_corpus_overlap(
+            cand_map, index, min_shared_8grams=args.min_shared
+        )
+        if args.out:
+            _write_json_atomic(pathlib.Path(args.out), overlaps)
+        if overlaps:
+            print(f"OVERLAP DETECTED ({len(overlaps)} candidate work(s)):")
+            for cid, hits in sorted(overlaps.items()):
+                print(f"  - {cid}: {hits}")
+            return 1
+        print(f"OK: zero overlap detected across {len(cand_map)} candidate work(s).")
+        return 0
+
+    print(
+        "Error: specify either --build-index <dir> --out <index.json> "
+        "or --index <index.json> --candidate-dir <dir>.",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def _cmd_compare(args: argparse.Namespace) -> int:
@@ -171,9 +562,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
     )
     print(format_comparison(diff))
     if args.json_out:
-        out_path = pathlib.Path(args.json_out)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(diff, indent=2) + "\n", encoding="utf-8")
+        _write_json_atomic(pathlib.Path(args.json_out), diff)
     return 0 if diff["passed"] else 1
 
 
@@ -239,7 +628,54 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Include per_page_scores in layer4_forensic_pack for paired permutation compare().",
     )
+    p_score.add_argument(
+        "--allow-missing-tiers",
+        action="store_true",
+        help="Dev override: allow renormalizing tier_weighted_ns over present tiers on test splits.",
+    )
     p_score.set_defaults(func=_cmd_score)
+
+    p_eval = sub.add_parser(
+        "eval-dir",
+        help="Evaluate a directory of predicted MusicXML/MXL/sentinel files against a manifest.",
+    )
+    p_eval.add_argument("--manifest", required=True, help="Path to split manifest JSON.")
+    p_eval.add_argument("--pred-dir", required=True, help="Directory of per-page prediction files.")
+    p_eval.add_argument(
+        "--out",
+        "--json-out",
+        dest="out",
+        default=None,
+        help="Write canonical report.json atomically to path.",
+    )
+    p_eval.add_argument("--system-name", default=None, help="Override system name (default: pred-dir name).")
+    p_eval.add_argument("--split", default=None, help="Override benchmark split.")
+    p_eval.add_argument("--n-boot", type=int, default=1000, help="Bootstrap resamples for NS 95%% CI.")
+    p_eval.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed.")
+    p_eval.add_argument(
+        "--allow-missing-tiers",
+        action="store_true",
+        help="Dev override: allow renormalizing tier_weighted_ns over present tiers on test splits.",
+    )
+    p_eval.add_argument(
+        "--allow-empty-nc",
+        action="store_true",
+        help="Allow empty negative-control set to pass NC-Gate.",
+    )
+    p_eval.set_defaults(func=_cmd_eval_dir)
+
+    p_dec = sub.add_parser(
+        "decontam",
+        help="Build a blind symbolic 8-gram scrubbing index or check a candidate corpus for overlap.",
+    )
+    p_dec.add_argument("--build-index", default=None, help="Directory of MusicXML/MXL files to index.")
+    p_dec.add_argument("--index", default=None, help="Path to existing blind scrubbing index JSON.")
+    p_dec.add_argument("--candidate-dir", default=None, help="Directory of candidate MusicXML/MXL files to check.")
+    p_dec.add_argument("--out", "--json-out", dest="out", default=None, help="Output JSON path.")
+    p_dec.add_argument("--n", type=int, default=8, help="Symbolic n-gram window size (default: 8).")
+    p_dec.add_argument("--salt", default=DEFAULT_SCRUB_SALT, help="Salted SHA-256 prefix.")
+    p_dec.add_argument("--min-shared", type=int, default=2, help="Minimum shared hashes to flag overlap.")
+    p_dec.set_defaults(func=_cmd_decontam)
 
     p_cmp = sub.add_parser("compare", help="Compare two report.json files (Layer 4 regression diff).")
     p_cmp.add_argument("report_a", help="Baseline report.json (System A).")

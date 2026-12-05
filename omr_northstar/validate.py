@@ -57,6 +57,19 @@ VALID_STRESS_FAMILIES: frozenset[str] = frozenset(
     {"1A", "1B", "1C", "2A", "2B", "2C", "3A", "3B", "3C"}
 )
 _FRESH_SPLIT_RE = re.compile(r"^fresh-[0-9]{4}$")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_ENGRAVER_SUFFIX_RE = re.compile(r"\s*\([^)]*\)\s*$")
+VALID_NC_STATUSES: frozenset[str] = frozenset({"PASS", "FAIL", "INCONCLUSIVE"})
+
+
+def _normalize_engraver_name(name: str) -> str:
+    """Normalize engraver name by stripping trailing parenthetical font suffixes.
+
+    E.g., ``'MuseScore 4 (Leland)'`` -> ``'MuseScore 4'``.
+    """
+    stripped = name.strip()
+    base = _ENGRAVER_SUFFIX_RE.sub("", stripped).strip()
+    return base if base else stripped
 
 REQUIRED_PAGE_FIELDS: tuple[str, ...] = (
     "page_id",
@@ -331,7 +344,7 @@ def validate_page_records(
             if not eng:
                 eng = rec.get("engraver")
             if isinstance(eng, str) and eng.strip():
-                engraver_counts[eng.strip()] += 1
+                engraver_counts[_normalize_engraver_name(eng)] += 1
         total_cdr = len(cdr_pages)
         for eng, count in sorted(engraver_counts.items()):
             share = count / total_cdr
@@ -761,6 +774,7 @@ def validate_report(report: Mapping[str, Any]) -> list[str]:
                 "nc_runaway_fp_pages",
                 "nmhr",
                 "nc_pass",
+                "status",
                 "ns_nc",
             }
             for req_nc in ("n_pages", "nc_fp", "nmhr", "nc_pass", "ns_nc"):
@@ -782,15 +796,114 @@ def validate_report(report: Mapping[str, Any]) -> list[str]:
                         errors.append(
                             f"nc_gate.{int_nc}: must be integer >= 0, got {iv!r}"
                         )
+            nmhr_ok = False
             if "nmhr" in ncg:
                 nmhr_v = ncg["nmhr"]
                 if not _is_number(nmhr_v) or not (0.0 <= float(nmhr_v) <= 1.0):
                     errors.append(f"nc_gate.nmhr: must be in [0, 1], got {nmhr_v!r}")
-            if "nc_pass" in ncg and not isinstance(ncg["nc_pass"], bool):
-                errors.append(f"nc_gate.nc_pass: must be boolean, got {ncg['nc_pass']!r}")
+                else:
+                    nmhr_ok = True
+            nc_pass_ok = False
+            if "nc_pass" in ncg:
+                if not isinstance(ncg["nc_pass"], bool):
+                    errors.append(f"nc_gate.nc_pass: must be boolean, got {ncg['nc_pass']!r}")
+                else:
+                    nc_pass_ok = True
+            if "status" in ncg:
+                st_v = ncg["status"]
+                if not isinstance(st_v, str) or st_v not in VALID_NC_STATUSES:
+                    errors.append(f"nc_gate.status: must be one of {sorted(VALID_NC_STATUSES)}, got {st_v!r}")
+                elif nc_pass_ok:
+                    if st_v == "PASS" and not ncg["nc_pass"]:
+                        errors.append("nc_gate.status: 'PASS' is inconsistent with nc_pass=False")
+                    elif st_v in ("FAIL", "INCONCLUSIVE") and ncg["nc_pass"]:
+                        errors.append(f"nc_gate.status: {st_v!r} is inconsistent with nc_pass=True")
+            ns_nc_ok = False
             if "ns_nc" in ncg:
                 ns_nc_v = ncg["ns_nc"]
                 if not _is_number(ns_nc_v) or not (0.0 <= float(ns_nc_v) <= 100.0):
                     errors.append(f"nc_gate.ns_nc: must be in [0, 100], got {ns_nc_v!r}")
+                else:
+                    ns_nc_ok = True
+
+            # Arithmetic consistency: ns_nc == ns_score * (1 - 0.25 * nmhr)
+            if (
+                ns_nc_ok
+                and nmhr_ok
+                and isinstance(l1, Mapping)
+                and _is_number(l1.get("ns_score"))
+            ):
+                expected_ns_nc = float(l1["ns_score"]) * (1.0 - 0.25 * float(ncg["nmhr"]))
+                # Allow 2e-3 tolerance for 4-decimal JSON rounding of ns_score and nmhr
+                if abs(float(ncg["ns_nc"]) - expected_ns_nc) > 2e-3:
+                    errors.append(
+                        f"nc_gate.ns_nc: arithmetic mismatch ({float(ncg['ns_nc']):.4f} != "
+                        f"expected {expected_ns_nc:.4f} = ns_score * (1 - 0.25 * nmhr))"
+                    )
+
+            # Consistency between nc_pass, n_pages, nmhr, and nc_fp
+            if (
+                nc_pass_ok
+                and nmhr_ok
+                and isinstance(ncg.get("n_pages"), int)
+                and not isinstance(ncg.get("n_pages"), bool)
+                and isinstance(ncg.get("nc_fp"), int)
+                and not isinstance(ncg.get("nc_fp"), bool)
+            ):
+                n_nc_pages = ncg["n_pages"]
+                nc_fp_val = ncg["nc_fp"]
+                nmhr_val = float(ncg["nmhr"])
+                if n_nc_pages > 0:
+                    if ncg["nc_pass"] and (nmhr_val > 0.0 or nc_fp_val > 0):
+                        errors.append(
+                            "nc_gate.nc_pass: cannot be True when nmhr > 0 or nc_fp > 0"
+                        )
+                    elif (not ncg["nc_pass"]) and nmhr_val == 0.0 and nc_fp_val == 0:
+                        errors.append(
+                            "nc_gate.nc_pass: cannot be False when n_pages > 0, nmhr == 0, and nc_fp == 0"
+                        )
+
+    # Optional top-level provenance object
+    if "provenance" in report:
+        prov = report["provenance"]
+        if not isinstance(prov, Mapping):
+            errors.append("report: provenance must be an object")
+        else:
+            allowed_prov_keys = {
+                "manifest_sha256",
+                "scorer_version",
+                "git_sha",
+                "seed",
+                "export_backend",
+                "py_fallback_count",
+                "rust_pages",
+            }
+            for pk in prov:
+                if pk not in allowed_prov_keys:
+                    errors.append(f"provenance: unknown field {pk!r}")
+            if prov.get("manifest_sha256") is not None:
+                sha = prov["manifest_sha256"]
+                if not isinstance(sha, str) or not _SHA256_HEX_RE.match(sha):
+                    errors.append(
+                        f"provenance.manifest_sha256: must be a 64-char hex SHA-256 string, got {sha!r}"
+                    )
+            for str_field in ("scorer_version", "git_sha", "export_backend"):
+                if prov.get(str_field) is not None:
+                    sv = prov[str_field]
+                    if not isinstance(sv, str) or not sv.strip():
+                        errors.append(
+                            f"provenance.{str_field}: must be a non-empty string, got {sv!r}"
+                        )
+            if prov.get("seed") is not None:
+                sd = prov["seed"]
+                if not isinstance(sd, int) or isinstance(sd, bool):
+                    errors.append(f"provenance.seed: must be an integer, got {sd!r}")
+            for nonneg_int in ("py_fallback_count", "rust_pages"):
+                if prov.get(nonneg_int) is not None:
+                    iv = prov[nonneg_int]
+                    if not isinstance(iv, int) or isinstance(iv, bool) or iv < 0:
+                        errors.append(
+                            f"provenance.{nonneg_int}: must be integer >= 0, got {iv!r}"
+                        )
 
     return errors

@@ -1536,8 +1536,32 @@ def parse_musicxml(xml_str: str) -> CERScore:
     )
 
 
-def parse_musicxml_file(path: str | Path) -> CERScore:
-    """Parse a MusicXML (.xml, .musicxml) or compressed (.mxl) file into a CERScore."""
+MAX_MXL_UNCOMPRESSED_BYTES: int = 32 * 1024 * 1024  # 32 MiB anti-zip-bomb cap
+
+
+def _read_zip_member_capped(
+    zf: zipfile.ZipFile,
+    name: str,
+    max_bytes: int = MAX_MXL_UNCOMPRESSED_BYTES,
+) -> bytes:
+    """Read a zip member with both header and streaming uncompressed-size caps."""
+    info = zf.getinfo(name)
+    if info.file_size > max_bytes:
+        raise ValueError(
+            f"MXL entry {name!r} uncompressed size ({info.file_size} bytes) "
+            f"exceeds limit ({max_bytes} bytes)."
+        )
+    with zf.open(info, "r") as fh:
+        data = fh.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(
+            f"MXL entry {name!r} decompressed payload exceeds limit ({max_bytes} bytes)."
+        )
+    return data
+
+
+def read_musicxml_text(path: str | Path) -> str:
+    """Read raw MusicXML text from a .musicxml, .xml, or compressed .mxl file safely."""
     p = Path(path)
     if zipfile.is_zipfile(p):
         with zipfile.ZipFile(p, "r") as zf:
@@ -1545,7 +1569,8 @@ def parse_musicxml_file(path: str | Path) -> CERScore:
             names = zf.namelist()
             if "META-INF/container.xml" in names:
                 try:
-                    c_root = ET.fromstring(zf.read("META-INF/container.xml").decode("utf-8-sig"))
+                    c_bytes = _read_zip_member_capped(zf, "META-INF/container.xml")
+                    c_root = ET.fromstring(c_bytes.decode("utf-8-sig"))
                     for elem in c_root.iter():
                         if _local_tag(elem.tag) == "rootfile":
                             fp = elem.attrib.get("full-path", "").strip()
@@ -1564,9 +1589,13 @@ def parse_musicxml_file(path: str | Path) -> CERScore:
                         break
             if target is None:
                 raise ValueError(f"No MusicXML rootfile found inside archive {p}.")
-            xml_str = zf.read(target).decode("utf-8-sig")
-            return parse_musicxml(xml_str)
-    return parse_musicxml(p.read_text(encoding="utf-8-sig"))
+            return _read_zip_member_capped(zf, target).decode("utf-8-sig")
+    return p.read_text(encoding="utf-8-sig")
+
+
+def parse_musicxml_file(path: str | Path) -> CERScore:
+    """Parse a MusicXML (.xml, .musicxml) or compressed (.mxl) file into a CERScore."""
+    return parse_musicxml(read_musicxml_text(path))
 
 
 def _measure_similarity(m_pred: CERMeasure, m_gt: CERMeasure) -> float:
@@ -1591,6 +1620,9 @@ def _measure_similarity(m_pred: CERMeasure, m_gt: CERMeasure) -> float:
         if (
             m_pred.barline_left == m_gt.barline_left
             and m_pred.barline_right == m_gt.barline_right
+            and m_pred.repeat_start == m_gt.repeat_start
+            and m_pred.repeat_end == m_gt.repeat_end
+            and m_pred.volta == m_gt.volta
         )
         else 0.0
     )
@@ -2460,7 +2492,11 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         if mp.volta is not None and mp.volta == mg.volta:
             volta_matched += 1
         bar_ok = (
-            mp.barline_left == mg.barline_left and mp.barline_right == mg.barline_right
+            mp.barline_left == mg.barline_left
+            and mp.barline_right == mg.barline_right
+            and mp.repeat_start == mg.repeat_start
+            and mp.repeat_end == mg.repeat_end
+            and mp.volta == mg.volta
         )
         if bar_ok:
             matched_barlines += 1
@@ -3034,6 +3070,9 @@ def score_musicxml_pair(
     paired_anchor_id: str | None = None,
     engraver: str | None = None,
     latency_s: float | None = None,
+    source_type: str | None = None,
+    visual_severity: str | None = None,
+    is_negative_control: bool = False,
 ) -> PageMetrics:
     """End-to-end MusicXML pair scorer producing a PageMetrics for build_report()."""
     raw_gt = parse_musicxml(gt_xml)
@@ -3082,6 +3121,9 @@ def score_musicxml_pair(
             s_expr_music=0.0,
             s_expr_text=0.0,
             n_gt_text=gt_n_text,
+            source_type=source_type,
+            visual_severity=visual_severity,
+            is_negative_control=is_negative_control,
         )
 
     res = align_and_score_cer(pred_score, raw_gt)
@@ -3111,4 +3153,7 @@ def score_musicxml_pair(
         s_expr_music=res.s_expr_music,
         s_expr_text=res.s_expr_text,
         n_gt_text=res.n_gt_text,
+        source_type=source_type,
+        visual_severity=visual_severity,
+        is_negative_control=is_negative_control,
     )
