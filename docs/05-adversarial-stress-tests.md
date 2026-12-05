@@ -67,7 +67,7 @@ Built directly on Paired Protocols A–D (`docs/03-visual-and-manuscript-domains
 - **Target domain-drop gates ($\Delta_{\text{domain}} = F1_{\text{clean}} - F1_{\text{target}}$):** $\Delta_{\text{scan}} \le 2\%$, $\Delta_{\text{phone\_mild}} \le 3\%$, $\Delta_{\text{phone\_extreme}} \le 6\%$, $\Delta_{\text{handwritten}} \le 8\%$.
 
 ### 3B. Out-of-Distribution (OOD) & Negative Controls (40 Pages: `16 dev-v1 / 24 test-v1`)
-Evaluated outside the 720-page `Q(P)` average via the mandatory **Negative-Control Gate (`NC-Gate`)** (`docs/04-metrics-and-human-utility.md` §2.4) so `n_gt = 0` pages never cause division by zero:
+Evaluated outside the 720-page `Q(P)` average via the mandatory non-vacuous **Negative-Control Gate (`NC-Gate`)** (`docs/04-metrics-and-human-utility.md` §2.4; explicit `PageMetrics.is_negative_control` routing ensures blank-staff pages with `<measure>` tags never leak into music strata, and `n_pages == 0` evaluates to `INCONCLUSIVE` / `nc_pass = False`):
 - **Non-Music Rejection Set (`n_gt = 0`):** Title pages, tables of contents, text-only program notes/libretti, copyright pages, blank manuscript staff paper (empty staves, zero notes), non-music graphics/tables.
 - **Orientation & Framing Traps:** Scores rotated `90°`, `180°`, `270°` (baked directly into pixels with stripped/neutral EXIF so metadata shortcuts fail); two-page open-book spreads across a curved center gutter; partial-page crops.
 - **Pass criteria (`NC-Gate`):**

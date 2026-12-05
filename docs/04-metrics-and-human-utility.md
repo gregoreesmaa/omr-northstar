@@ -41,7 +41,7 @@ Secondary diagnostics logged alongside `S_note`: Conditional Spelling Accuracy (
 ### Axis 2: Structural & Rhythmic Integrity (`S_struct`)
 
 1. **Measure-Exact Rate (`MER`):** Fraction of GT measures with 100% match on strict notes, rests, barlines, and beat sum.
-2. **Barline Alignment F1 (`F1_bar`):** Exact match on measure boundary alignment and barline subtype (`regular`, `double`, `final`, `repeat-start`, `repeat-end`, `dashed`).
+2. **Barline Alignment F1 (`F1_bar`):** Exact match on measure boundary alignment and barline subtype (`regular`, `double`, `final`, `repeat_start`, `repeat_end`, `volta`, `dashed`).
 3. **Beat-Sum Validity Rate (`BSVR`):** Fraction of predicted `(measure, staff, voice)` streams whose rational duration sum equals the active time signature (exempting GT-annotated anacruses, cadenzas, and mid-measure repeats).
 4. **Active Context State Accuracy (`A_state`):** Evaluated at *every matched note onset* for exact equality of active `(clef, key_sig, time_sig, ottava)`.
 5. **Repeat / Volta Roadmap Similarity (`A_road`):** Unroll GT and predicted repeat roadmaps into measure sequences $R_{\text{gt}}, R_{\text{pred}}$; score via $1 - \frac{\text{Lev}(R_{\text{pred}}, R_{\text{gt}})}{\max(|R_{\text{pred}}|, |R_{\text{gt}}|)}$.
@@ -114,14 +114,15 @@ Report $\text{CFR}_s$ per domain stratum, $\text{CFR}_{\max} = \max_s \text{CFR}
 
 The **40 negative-control pages** (`16 dev-v1 / 24 test-v1`; see `docs/05-adversarial-stress-tests.md` Family `3B`) include non-music pages (title pages, text libretti, tables/diagrams, blank manuscript staff paper) where $N_{\text{gt}} = 0$ and $\text{TranscribeCost}(P) = 0$.
 
-- **Strict Exclusion from `Q(P)` / `NS` Averaging:** Pages with $N_{\text{gt}} = 0$ are **never** fed into `compute_page_quality` or `NTSR(P)` (avoiding `0/0` undefined F1 and division by zero in `TranscribeCost`).
-- **Dedicated Negative-Control Metrics:** Let $\mathcal{N}_0$ be the set of $N_{\text{gt}} = 0$ negative-control pages in the split:
-  - **Total Negative-Control False-Positive Notes:** $\text{NC\_FP} = \sum_{P \in \mathcal{N}_0} N_{\text{pred}}(P)$ (recorded in `report.json` under `layer2_matrix_and_deltas.adversarial_scorecard.non_music_fp_count`).
+- **Strict Exclusion from `Q(P)` / `NS` Averaging (`PageMetrics.is_negative_control`):** Negative-control pages are explicitly flagged via `PageMetrics.is_negative_control` (as well as `n_gt == 0` with `transcribe_cost == 0`) so blank-staff pages containing `<measure>` tags are strictly routed to `nc_gate` and **never** misclassified into music strata or fed into `compute_page_quality` / `NTSR(P)` (avoiding `0/0` undefined F1 and division by zero in `TranscribeCost`).
+- **Dedicated Negative-Control Metrics:** Let $\mathcal{N}_0$ be the set of negative-control pages in the split:
+  - **Total Negative-Control False-Positive Notes:** $\text{NC\_FP} = \sum_{P \in \mathcal{N}_0} N_{\text{pred}}(P)$ (recorded in `report.json` under `layer2_matrix_and_deltas.adversarial_scorecard.non_music_fp_count` and top-level `nc_gate`).
   - **Non-Music Hallucination Rate:** $\text{NMHR} = \frac{|\{P \in \mathcal{N}_0 : N_{\text{pred}}(P) > 0\}|}{|\mathcal{N}_0|}$.
   - **Two-Page Spread Ordering Accuracy:** Fraction of 2-page spread controls where left-page systems strictly precede right-page systems without horizontal cross-gutter merging.
-- **Leaderboard Eligibility Gate:**
-  - **PASS (Verified Leaderboard Status):** $\text{NMHR} = 0\%$ ($\text{NC\_FP} = 0$) **and** Two-Page Spread Ordering Accuracy $= 100\%$.
-  - **FAIL (`[NC-FAIL]`):** Any submission with $\text{NC\_FP} > 0$ or spread-ordering failure is flagged `[NC-FAIL]` on the public leaderboard, ineligible for Verified Leaderboard Status, and reported with an explicit penalty-adjusted diagnostic $NS_{\text{nc}} = NS \cdot (1 - 0.25 \cdot \text{NMHR})$ alongside raw $NS$.
+- **Non-Vacuous Leaderboard Eligibility Gate:**
+  - **PASS (`status = "PASS"`, Verified Leaderboard Status):** $|\mathcal{N}_0| > 0$, $\text{NMHR} = 0\%$ ($\text{NC\_FP} = 0$), **and** Two-Page Spread Ordering Accuracy $= 100\%$.
+  - **INCONCLUSIVE (`status = "INCONCLUSIVE"`, `nc_pass = False`):** If $|\mathcal{N}_0| = 0$ (`n_pages == 0`), `compute_negative_control_metrics()` returns `nc_pass = False` and `status = "INCONCLUSIVE"` rather than passing vacuously (unless `allow_empty_nc=True` / `--allow-empty-nc` is explicitly enabled for dev subsets).
+  - **FAIL (`status = "FAIL"`, `[NC-FAIL]`):** Any submission with $\text{NC\_FP} > 0$ or spread-ordering failure is flagged `[NC-FAIL]` on the public leaderboard, ineligible for Verified Leaderboard Status, and reported with an explicit penalty-adjusted diagnostic $NS_{\text{nc}} = NS \cdot (1 - 0.25 \cdot \text{NMHR})$ alongside raw $NS$. `validate_report()` enforces the exact `ns_nc == ns_score * (1 - 0.25 * nmhr)` arithmetic and `nc_pass` consistency.
 
 ---
 
@@ -163,7 +164,7 @@ $$M_{\text{tier,geom}} = \prod_{t \in \mathcal{T}} \max(Q_t,\, 0.1)^{w_t}$$
 
 $$NS_{\text{tier}} = \Big( 0.75\,M_{\text{tier,geom}} + 0.25\,\min_{t \in \mathcal{T}} Q_t \Big) \cdot \Big(1 - 0.50\,\max_{t \in \mathcal{T}} \text{CFR}_t\Big)$$
 
-Missing complexity tiers score $Q_t = 0.0$ and $\text{CFR}_t = 1.0$, enforcing the same full-matrix anti-gaming guarantee across musical complexity as `NS` enforces across visual domains.
+Missing complexity tiers score $Q_t = 0.0$ and $\text{CFR}_t = 1.0$, enforcing the same full-matrix anti-gaming guarantee across musical complexity as `NS` enforces across visual domains (`strict_missing_tiers` defaults to `True` on `test*` splits in the CLI, with an explicit `--allow-missing-tiers` dev override).
 
 ### 4.4 Calibration Examples for Primary `NS` (Verified in `tests/test_scoring.py`)
 

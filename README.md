@@ -2,7 +2,7 @@
 
 **The real-world benchmark for Optical Music Recognition — from clean digital scores to phone photos and handwritten manuscripts.**
 
-[Hugging Face Dataset (v0.1)](https://huggingface.co/datasets/gregoreesmaa/omr-northstar-v0.1) · [Public Leaderboard](#the-reality-check-public-leaderboard-v01-125-pages) · [Quickstart](#download--run-in-30-seconds) · [How Scoring Works](#how-scoring-works-in-60-seconds) · [Specs](docs/01-architecture-and-governance.md) · [License](LICENSE)
+[Hugging Face Dataset (v0.1)](https://huggingface.co/datasets/gregoreesmaa/omr-northstar-v0.1) · [Public Leaderboard](#the-reality-check-public-leaderboard-v01-125-pages) · [v0.3 Staging](#v03-staging-development-progress-internal-dev-pack) · [Quickstart](#download--run-in-30-seconds) · [How Scoring Works](#how-scoring-works-in-60-seconds) · [Specs](docs/01-architecture-and-governance.md) · [Changelog](CHANGELOG.md) · [Citation](CITATION.cff) · [License](LICENSE)
 
 ---
 
@@ -66,6 +66,15 @@ Scored with the canonicalized `omr-northstar` CER reference evaluator (`89c698c`
 
 </details>
 
+### v0.3 Staging Development Progress (Internal Dev Pack)
+
+> **Important:** The scores below are measured on the **v0.3 dev/staging pack** (expanded with 24 negative controls, 19c–21c era slices, and real-world phone-photo / manuscript coverage) and are **not** directly comparable to the frozen 125-page v0.1 public pilot leaderboard above.
+
+| System (v0.3 Staging) | `NS` | `M_geom` | `Tier-W NS` | `CDR` | `ALS` | `RWP` | `HWM` | `20c_21c` | Negative Controls (`NMHR`) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **UniOMR `EXP-L3` (`step_000400`)** | **55.77** | — | — | — | — | — | 42.27 *(15.0% CFR)* | — | 22/24 *(NC-FAIL)* |
+| **UniOMR `EXP-L5b` (`step_000200`)** | **55.06** | 69.91 | 65.10 | 79.95 | 89.75 | 79.26 | 41.99 | 64.74 | **24/24 PASS (0.0%)** |
+
 ---
 
 ## Download & Run in 30 Seconds
@@ -78,13 +87,13 @@ huggingface-cli download gregoreesmaa/omr-northstar-v0.1 \
   --repo-type dataset \
   --local-dir ./omr-northstar-v0.1
 
-# 2. Install the zero-dependency Python 3.10+ reference scorer & verify tests
+# 2. Install the zero-dependency Python 3.10+ reference scorer & verify tests (150/150 PASS)
 git clone https://github.com/gregoreesmaa/omr-northstar.git
 cd omr-northstar
 pip install -e .
 python -m unittest discover -s tests -v
 
-# 3. Evaluate a directory of MusicXML/MXL predictions directly against a manifest
+# 3. Evaluate a directory of MusicXML/MXL/.empty.json/.abstain predictions directly against a manifest
 omr-northstar eval-dir \
   --manifest ./pilot_dev_v0_1/manifest.json \
   --pred-dir ./pilot_dev_v0_1/gt \
@@ -222,8 +231,9 @@ Every page is classified along **three independent axes** so difficulty never hi
 1. **One Unified Pipeline:** Systems receive raw page image(s) only — no domain tags, staff counts, or manual per-domain model switching (learned internal routing is allowed).
 2. **Strict Disjointness:** Zero work-, edition-, writer-, or capture-device overlap between dev and sealed test splits (`validate-splits`).
 3. **No Cherry-Picking or Abstaining:** Missing strata score `0`; refusing to output on hard pages scores `0` and triggers catastrophic failure (`CFR`).
-4. **Zero Hallucinations on Non-Music:** Any hallucinated note on blank staff paper or text pages (`NC_FP > 0`) disqualifies Verified Leaderboard Status.
-5. **Fresh-Holdout Contamination & Saturation Guard:** A `> 3.0`-point drop on `fresh-YYYY` triggers a contamination flag; exceeding `92.0 NS` on `test-v1` automatically triggers `v2.0`.
+4. **Zero Hallucinations on Non-Music (Non-Vacuous `NC-Gate`):** Any hallucinated note on blank staff paper or text pages (`NC_FP > 0`) disqualifies Verified Leaderboard Status; an empty negative-control set (`n_pages == 0`) evaluates to `INCONCLUSIVE` (`nc_pass = False`) rather than passing vacuously.
+5. **Fresh-Holdout Contamination & Saturation Guard:** A `> 3.0`-point drop on `fresh-YYYY` triggers a contamination flag; exceeding `92.0 NS` on `test-v1` automatically triggers `v2.0`. Blind symbolic 8-gram decontamination is built into `omr-northstar decontam`.
+6. **Hardened Scorer & Packaging:** Zero runtime dependencies (Python 3.10+, PEP 561 `py.typed`), `150/150` unit tests verified in GitHub Actions CI, normalized base-engraver 15% cap, 32 MiB `.mxl` zip-bomb guard, per-page error isolation with atomic JSON writes, and optional `provenance` telemetry (`manifest_sha256`, `git_sha`, `export_backend` `rust` vs `py_fallback`) in `report.schema.json`.
 
 ---
 

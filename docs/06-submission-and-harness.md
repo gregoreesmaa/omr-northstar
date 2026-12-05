@@ -60,11 +60,11 @@ docker run --rm \
 
 ### 1.3 Output Naming & Negative-Control Rejection Contract
 For each `item_id` in `items.json`, the container writes:
-- **Music pages:** `/output/<item_id>.musicxml` (preferred) or `/output/<item_id>.mei`.
-- **Negative-Control / Non-Music pages (`n_gt = 0`):** To pass the **Negative-Control Gate (`NC-Gate`)**, the system MUST either:
+- **Music pages:** `/output/<item_id>.musicxml` (preferred), `.xml`, `.mxl` (compressed MusicXML, enforced with a **32 MiB uncompressed zip-bomb guard** on both zip headers and streamed bytes), or `/output/<item_id>.mei`.
+- **Negative-Control / Non-Music pages (`n_gt = 0`):** To pass the non-vacuous **Negative-Control Gate (`NC-Gate`)**, the system MUST either:
   1. Emit a valid empty MusicXML/MEI score containing **zero notes** (`n_pred = 0`), OR
-  2. Emit an explicit empty rejection sentinel `/output/<item_id>.empty.json` (`{"item_id": "<item_id>", "has_music": false}`).
-  - *Note:* Emitting `.empty.json` on a real music page (`n_gt > 0`) counts as an empty output (`Q(P) = 0`, `CF = 1`, Anti-Abstention Rule #3).
+  2. Emit an explicit empty rejection sentinel `/output/<item_id>.empty.json` (`{"item_id": "<item_id>", "has_music": false}`) or `/output/<item_id>.abstain`.
+  - *Note:* Emitting `.empty.json` or `.abstain` on a real music page (`n_gt > 0`) counts as an empty output (`Q(P) = 0`, `CF = 1`, Anti-Abstention Rule #3).
 
 ---
 
@@ -103,9 +103,22 @@ Alongside the 100% permissive Core Track (`Public-Domain`, `CC0-1.0`, `CC-BY-4.0
 
 ## 4. Reproducible `omr-northstar` CLI Workflow
 
-The zero-dependency reference package `omr_northstar` provides five deterministic CLI subcommands:
+The zero-dependency reference package `omr_northstar` (Python 3.10+, PEP 561 `py.typed`, `150/150` passing unit tests) provides **seven** deterministic CLI subcommands:
 
-### 4.1 `score` — Compute 4-Layer Scorecard & Canonical `report.json`
+### 4.1 `eval-dir` — End-to-End Directory Evaluation Against a Manifest
+```bash
+omr-northstar eval-dir \
+  --manifest path/to/manifest.json \
+  --pred-dir path/to/predictions \
+  --system-name "my-omr-v1" \
+  --out report_a.json
+```
+- Evaluates a directory of predicted `<page_id>.musicxml`, `.xml`, `.mxl` (with a **32 MiB uncompressed zip-bomb guard**), `.empty.json`, or `.abstain` files directly against a split manifest.
+- Isolates per-page parse/scoring errors (`parseable=False`, `CF=1`) so a single malformed prediction never aborts a suite, includes `per_page_scores` automatically, populates top-level `provenance` (`manifest_sha256`, `scorer_version`, `seed`), and writes `--out` atomically via `*.tmp` + `os.replace`.
+- Defaults `strict_missing_tiers=True` on `test*` splits (`--allow-missing-tiers` dev override) and enforces non-vacuous `NC-Gate` (`n_pages == 0 -> INCONCLUSIVE / nc_pass=False`, `--allow-empty-nc` dev override).
+- Exit code `0` on success; `1` on missing manifest/directory or invalid split.
+
+### 4.2 `score` — Compute 4-Layer Scorecard & Canonical `report.json`
 ```bash
 python -m omr_northstar score path/to/results.json \
   --system-name "my-omr-v1" \
@@ -113,11 +126,22 @@ python -m omr_northstar score path/to/results.json \
   --json-out report_a.json \
   --include-per-page
 ```
-- Computes per-page `Q(P)` (`40/25/20/15`), domain strata `Q_s` & `CFR_s`, primary `NS`, companion `NS_tier`, `wFPP` (median/P90/P99), `NTSR`, `NUPR`, paired deltas (`Δ_engraver`, `Δ_photo`, `Δ_handwriting`), 6×4 matrix, 8-bucket error taxonomy, and Worst-10/Best-10 forensic roster.
-- Pass `--include-per-page` to include `per_page_scores` in `layer4_forensic_pack` for downstream paired permutation testing via `compare`.
-- Exit code `0` on success; `1` on invalid input payload.
+- Computes per-page `Q(P)` (`40/25/20/15`), domain strata `Q_s` & `CFR_s`, primary `NS`, companion `NS_tier`, `wFPP` (median/P90/P99), `NTSR`, `NUPR`, paired deltas (`Δ_engraver`, `Δ_photo`, `Δ_handwriting`, `Δ_hwm_photo`), 6×4 matrix, 8-bucket error taxonomy, and Worst-10/Best-10 forensic roster.
+- Pass `--include-per-page` to include `per_page_scores` in `layer4_forensic_pack` for downstream paired permutation testing via `compare`, and `--allow-missing-tiers` for dev overrides on `test*` splits.
+- Writes `--json-out` atomically (`*.tmp` + `os.replace`). Exit code `0` on success; `1` on invalid input payload.
 
-### 4.2 `compare` — Pairwise System Comparison with Work-Clustered Permutation Test
+### 4.3 `decontam` — Blind Symbolic 8-Gram Scrubbing & Overlap Audit
+```bash
+# Build a salted blind scrubbing index from reference MusicXML/MXL files
+omr-northstar decontam --build-index ./pilot_dev_v0_1/gt --out scrub_index.json
+
+# Audit a candidate training corpus for symbolic overlap
+omr-northstar decontam --index scrub_index.json --candidate-dir path/to/train_xml --min-shared 2
+```
+- Builds or queries a salted SHA-256 symbolic pitch-interval/IOI `n`-gram index (default `--n 8`, `--min-shared 2`) without exposing sealed test notation.
+- Exit code `0` if zero overlap is detected (or index built); `1` if overlap is detected or inputs are invalid.
+
+### 4.4 `compare` — Pairwise System Comparison with Work-Clustered Permutation Test
 ```bash
 python -m omr_northstar compare report_a.json report_b.json \
   --n-perm 1000 \
@@ -125,17 +149,17 @@ python -m omr_northstar compare report_a.json report_b.json \
   --alpha 0.05 \
   --json-out diff_a_vs_b.json
 ```
-- Takes two canonical `report.json` files (produced with `--include-per-page`) and computes $\Delta NS = NS(B) - NS(A)$, per-domain $\Delta Q_s$, per-tier $\Delta Q_t$, $\Delta \text{wFPP}$, and two-sided work-clustered permutation p-values (`--alpha 0.05` significance gate) so multi-page works are never treated as independent samples.
-- Exit code `0` on success; `1` on mismatched page sets or invalid input.
+- Takes two canonical `report.json` files (produced with `eval-dir` or `score --include-per-page`) and computes $\Delta NS = NS(B) - NS(A)$, per-domain $\Delta Q_s$, per-tier $\Delta Q_t$, $\Delta \text{wFPP}$, and two-sided work-clustered permutation p-values (`--alpha 0.05` significance gate) so multi-page works are never treated as independent samples.
+- Fails (`passed = False`, exit code `1`) on statistically significant regressions, `nc_pass` regression (`True -> False`), `split_mismatch`, or page-set mismatch (`n_only_a > 0` / `n_only_b > 0`) in strict/default mode.
 
-### 4.3 `validate-manifest` — Schema & Licensing Integrity Check
+### 4.5 `validate-manifest` — Schema & Licensing Integrity Check
 ```bash
 python -m omr_northstar validate-manifest path/to/dev_manifest.json
 ```
-- Verifies all required fields (`page_id`, `work_id`, `split`, `domain`, `complexity_tier`, `visual_tier`, `repertoire_stratum`, `staff_space_px`, `geometry`, `photometry`, `optics_codec`, `provenance`, `license`), uniqueness of `page_id`, enum validity, and permissive licensing rules (`PDM-1.0` / `Public-Domain` with `--allow-legacy-pd`, `CC0-1.0`, `CC-BY-4.0` for core splits; `CC-BY-NC-*` permitted exclusively under `research_nc_eval_only`).
+- Verifies all required fields (`page_id`, `work_id`, `split`, `domain`, `complexity_tier`, `visual_tier`, `repertoire_stratum`, `staff_space_px`, `geometry`, `photometry`, `optics_codec`, `provenance`, `license`), uniqueness of `page_id`, enum validity, normalized base-engraver `15%` CDR cap (stripping parenthetical font suffixes such as `MuseScore 4 (Leland)` → `MuseScore 4`), and permissive licensing rules (`PDM-1.0` / legacy `Public-Domain` with `--allow-legacy-pd`, `CC0-1.0`, `CC-BY-4.0` for core splits; `CC-BY-NC-*` permitted exclusively under `research_nc_eval_only`).
 - Exit code `0` if valid; `1` if any record fails validation.
 
-### 4.4 `validate-splits` — Zero-Leakage Disjointness Audit
+### 4.6 `validate-splits` — Zero-Leakage Disjointness Audit
 ```bash
 python -m omr_northstar validate-splits path/to/dev_manifest.json path/to/test_manifest.json
 ```
@@ -143,11 +167,11 @@ python -m omr_northstar validate-splits path/to/dev_manifest.json path/to/test_m
   1. **Zero `work_id` overlap** across splits.
   2. **Zero `writer_id` overlap** (`HWM`) across splits.
   3. **`>= 50%` unseen `capture_device_id`** (`RWP`) in `test-v1` relative to `dev-v1`.
-  4. **Engraver/publisher diversity cap (`<= 15%`)** on printed/clean slices.
+  4. **Normalized base-engraver diversity cap (`<= 15%`)** on printed/clean slices.
 - Exit code `0` if all leakage and diversity gates pass; `1` with explicit violation diagnostics otherwise.
 
-### 4.5 `validate-report` — Canonical Report Schema Verification
+### 4.7 `validate-report` — Canonical Report Schema & Arithmetic Verification
 ```bash
 python -m omr_northstar validate-report report_a.json
 ```
-- Validates a generated `report.json` against `schemas/report.schema.json`. Exit code `0` if valid; `1` otherwise.
+- Validates a generated `report.json` against `schemas/report.schema.json` (including optional `provenance` block, `cfr_by_reason`, `metadata_slices`, and `s_expr_text_nonempty`), and verifies `nc_gate` arithmetic (`ns_nc == ns_score * (1 - 0.25 * nmhr)`) and `nc_pass` consistency. Exit code `0` if valid; `1` otherwise.

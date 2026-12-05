@@ -20,7 +20,7 @@ To measure true universal reading ability—and resist saturation for years—**
    - **`V2` — Medium (schema code `M`):** Everyday real-world production distribution (typical library scan, casual desk phone snap, clean copyist/student sheet).
    - **`V3` — Hard (schema code `H`):** Demanding real-world conditions humans read fluently (dim stage music stand, aged 18th-c. plate with show-through, composer fair copy with edits).
    - **`V4` — Brutal (schema code `B`):** Frontier stress tests (oblique glare-hit plastic sleeve over a 4× photocopy, chaotic composer draft with cross-outs and iron-gall bleed-through, 1-bit microfilm of movable-type print).
-4. **Canonical Per-Image Metadata Schema:** Every page ships with structured metadata validated against [`schemas/page_metadata.schema.json`](../schemas/page_metadata.schema.json) (`visual_tier ∈ {"E", "M", "H", "B"}` corresponding 1-to-1 to `V1`–`V4`).
+4. **Canonical Per-Image Metadata Schema:** Every page ships with structured metadata validated against [`schemas/page_metadata.schema.json`](../schemas/page_metadata.schema.json) (`visual_tier ∈ {"E", "M", "H", "B"}` corresponding 1-to-1 to `V1`–`V4`, plus optional v0.3 `era ∈ {"<=18c", "19c", "20c_21c"}` and `capture_artifacts` tags for forensic slicing in `layer4_forensic_pack.metadata_slices`).
 
 ---
 

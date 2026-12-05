@@ -113,7 +113,7 @@ Every phenomenon below is tagged in ground-truth metadata (`notational_tags`), m
 
 ## 5. Engraving-House, Font & Manuscript Diversity Cap
 
-No single engraving engine, publisher house, or music font may exceed **`15%`** of the printed/clean portion of the benchmark:
+No single engraving engine, publisher house, or music font may exceed **`15%`** of the printed/clean portion of the benchmark (`validate_page_records()` normalizes base engraver names by stripping trailing parenthetical font suffixes, e.g., `MuseScore 4 (Leland)` → `MuseScore 4`, so font variants cannot bypass the `15%` CDR engraver cap):
 
 - **Historical & Classical Publishing Houses (`ALS` & `RWP`):** Breitkopf & Härtel, Edition Peters, G. Henle Verlag, Durand / Editions Salabert, B. Schott's Söhne / Universal Edition, Ricordi, Boosey & Hawkes / Hal Leonard / Sher Music, Dover / Kalmus reprints & 18th/19th-century copper/pewter plates.
 - **Modern Digital Engravers & SMuFL/Legacy Fonts (`CDR` & `RWP`):** Dorico (*Bravura*, *Petaluma*), LilyPond (*Emmentaler*, *Gonville*), MuseScore (*Leland*, *Edwin*), Finale (*Maestro*, *Jazz*), Sibelius (*Opus*, *Helsinki*), Verovio (*Leipzig*), plus serif/sans-serif/italic/Fraktur and non-Latin text/lyric fonts.

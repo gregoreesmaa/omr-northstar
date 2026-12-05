@@ -11,14 +11,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **Explicit `PageMetrics.is_negative_control` flag**: ensures blank-staff negative-control pages with `<measure>` tags (such as `ns-pilot-006.musicxml`) are routed strictly to `nc_gate` and never misclassified into music strata.
 - **Optional `provenance` object in `schemas/report.schema.json` and `validate_report()`**: records `manifest_sha256`, `scorer_version`, `git_sha`, `seed`, `export_backend`, `py_fallback_count`, and `rust_pages` without violating `additionalProperties: false`.
 - **v0.3 forensic telemetry**: `s_expr_music`, `s_expr_text`, `s_expr_text_nonempty`, `delta_hwm_photo`, `cfr_by_reason`, and `metadata_slices` (`by_era`, `by_capture_artifact`).
-- **OSS & CI polish**: GitHub Actions CI matrix (Python 3.10–3.12), `CITATION.cff`, `CHANGELOG.md`, PEP 561 `omr_northstar/py.typed`, and `[project.urls]` in `pyproject.toml`.
+- **OSS & CI polish**: `150/150` unittest suite, GitHub Actions CI matrix (Python 3.10–3.12), `CITATION.cff`, `CHANGELOG.md`, PEP 561 `omr_northstar/py.typed`, and `[project.urls]` in `pyproject.toml`.
+- **Legal & attribution clarity**: documented NIFC (`chopinscores.org`, `CC-BY-4.0`) and `PDM-1.0` upstream attributions alongside the internal-eval-only BnF Gallica ToS caveat for `debussy-omr`.
 
 ### Changed
 - **Anti-gaming NC-Gate hardening**: `compute_negative_control_metrics()` returns `nc_pass=False` (`status="INCONCLUSIVE"`) when `n_pages == 0` unless `allow_empty_nc=True` is explicitly set; `validate_report()` now enforces `ns_nc == ns_score * (1 - 0.25 * nmhr)` arithmetic and `nc_pass` consistency.
 - **Strict pairwise regression diffing (`compare_reports`)**: fails comparison (`passed=False`) on `nc_pass` regression (`True -> False`), `split_mismatch`, or page-set mismatch (`n_only_a > 0` / `n_only_b > 0`) in strict/default mode.
 - **Strict missing-tier scoring on test splits**: `build_report(..., strict_missing_tiers=...)` defaults to `True` on `test*` splits in the CLI (`--allow-missing-tiers` dev override).
 - **Normalized CDR engraver cap**: `validate_page_records()` strips trailing parenthetical font suffixes (e.g., `MuseScore 4 (Leland)` → `MuseScore 4`) before enforcing the 15% CDR engraver cap.
-- **Repeat & volta barline fidelity**: `cer.py` includes `repeat_start`, `repeat_end`, and `volta` in barline matching.
+- **Repeat, volta & tempo matching fidelity**: `cer.py` includes `repeat_start`, `repeat_end`, and `volta` in barline matching, and matches metronome/tempo marks at the measure level regardless of sub-measure offset.
 
 ### Security
 - **`.mxl` zip-bomb DoS guard**: `cer.parse_musicxml_file()` and `read_musicxml_text()` enforce a 32 MiB uncompressed size cap on both zip header metadata and streamed decompressed bytes.
