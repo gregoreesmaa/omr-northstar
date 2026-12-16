@@ -12,6 +12,7 @@ docs/04-metrics-and-human-utility.md:
 
 from __future__ import annotations
 
+import io
 import math
 import re
 import unicodedata
@@ -21,7 +22,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
-from typing import Hashable, Sequence
+from typing import Hashable, Mapping, Sequence
 
 from .scoring import ERROR_BUCKET_KEYS, PageMetrics, compute_effective_measure_cost
 
@@ -75,6 +76,8 @@ _MUSICAL_DENOMINATORS: tuple[int, ...] = (
 _SNAP_MAX_DENOM: int = 192
 _SNAP_TIGHT_TOL: Fraction = Fraction(1, 10000)
 _SNAP_TOL: Fraction = Fraction(1, 1000)
+_FRAC_ZERO: Fraction = Fraction(0)
+_INT_FRACTIONS: dict[str, Fraction] = {str(i): Fraction(i) for i in range(-16, 1025)}
 
 
 def _snap_rational(val: Fraction, tol: Fraction = _SNAP_TOL) -> Fraction:
@@ -90,7 +93,7 @@ def _snap_rational(val: Fraction, tol: Fraction = _SNAP_TOL) -> Fraction:
     if val.denominator <= _SNAP_MAX_DENOM:
         return val
     if abs(val) <= tol:
-        return Fraction(0)
+        return _FRAC_ZERO
     tight = min(_SNAP_TIGHT_TOL, tol)
     for pass_tol in (tight, tol):
         for d in _MUSICAL_DENOMINATORS:
@@ -105,26 +108,43 @@ def _snap_rational(val: Fraction, tol: Fraction = _SNAP_TOL) -> Fraction:
 
 def _local_tag(tag: str) -> str:
     """Strip XML namespace URI if present."""
-    return tag.rsplit("}", 1)[-1]
+    if "}" in tag:
+        return tag.rsplit("}", 1)[1]
+    return tag
 
 
 def _find_child(elem: ET.Element, name: str) -> ET.Element | None:
     for child in elem:
-        if _local_tag(child.tag) == name:
+        ctag = child.tag
+        if "}" in ctag:
+            ctag = ctag.rsplit("}", 1)[1]
+        if ctag == name:
             return child
     return None
 
 
 def _iter_children(elem: ET.Element, name: str) -> list[ET.Element]:
-    return [child for child in elem if _local_tag(child.tag) == name]
+    out: list[ET.Element] = []
+    for child in elem:
+        ctag = child.tag
+        if "}" in ctag:
+            ctag = ctag.rsplit("}", 1)[1]
+        if ctag == name:
+            out.append(child)
+    return out
 
 
 def _child_text(elem: ET.Element, name: str, default: str = "") -> str:
-    child = _find_child(elem, name)
-    if child is None or child.text is None:
-        return default
-    stripped = child.text.strip()
-    return stripped if stripped else default
+    for child in elem:
+        ctag = child.tag
+        if "}" in ctag:
+            ctag = ctag.rsplit("}", 1)[1]
+        if ctag == name:
+            if child.text is None:
+                return default
+            stripped = child.text.strip()
+            return stripped if stripped else default
+    return default
 
 
 _MAX_STAVES: int = 256
@@ -142,8 +162,16 @@ def _validate_staff_number(staff_num: int, label: str = "staff") -> int:
 
 def _parse_fraction(txt: str) -> Fraction:
     """Parse an integer or decimal numeric string into an exact Fraction."""
+    s = txt.strip()
+    cached = _INT_FRACTIONS.get(s)
+    if cached is not None:
+        return cached
     try:
-        return Fraction(txt.strip())
+        return Fraction(int(s), 1)
+    except ValueError:
+        pass
+    try:
+        return Fraction(s)
     except ArithmeticError as exc:
         raise ValueError(f"Invalid numeric fraction {txt!r}: {exc}") from exc
 
@@ -153,6 +181,11 @@ def _parse_int(txt: str, default: int = 0) -> int:
     s = txt.strip()
     if not s:
         return default
+    if len(s) <= 15:
+        try:
+            return int(s)
+        except ValueError:
+            pass
     try:
         return int(round(float(_parse_fraction(s))))
     except ArithmeticError as exc:
@@ -206,8 +239,21 @@ def _f1_from_counts(matched: int, n_pred: int, n_gt: int) -> float:
     return (2.0 * matched) / (n_pred + n_gt)
 
 
-def _multiset_intersection_size(a: Counter[Hashable], b: Counter[Hashable]) -> int:
-    return sum((a & b).values())
+def _multiset_intersection_size(
+    a: Mapping[Hashable, int], b: Mapping[Hashable, int]
+) -> int:
+    if not a or not b:
+        return 0
+    if len(a) > len(b):
+        a, b = b, a
+    b_get = b.get
+    total = 0
+    for k, va in a.items():
+        if va > 0:
+            vb = b_get(k)
+            if vb is not None and vb > 0:
+                total += va if va < vb else vb
+    return total
 
 
 @dataclass(frozen=True)
@@ -456,28 +502,38 @@ def _split_multistaff_part(
     and credits cross-staff voice durations via synthetic CERForward entries.
     """
     if part_max_staff <= 1:
-        norm_measures = [
-            replace(
-                m,
-                context_changes=tuple(
-                    (1 if c_staff == 0 else c_staff, c_onset, c_kind, c_val)
-                    for c_staff, c_onset, c_kind, c_val in m.context_changes
-                ),
-                measure_repeats=tuple(
-                    replace(mr, staff=1 if mr.staff == 0 else mr.staff)
-                    for mr in m.measure_repeats
-                ),
-                slashes=tuple(
-                    replace(sl, staff=1 if sl.staff == 0 else sl.staff)
-                    for sl in m.slashes
-                ),
-                transpose_changes=tuple(
-                    (1 if t_staff == 0 else t_staff, t_onset, t_spec)
-                    for t_staff, t_onset, t_spec in m.transpose_changes
-                ),
+        norm_measures: list[CERMeasure] = []
+        for m in part_measures:
+            needs_fix = (
+                any(c_staff == 0 for c_staff, _, _, _ in m.context_changes)
+                or any(mr.staff == 0 for mr in m.measure_repeats)
+                or any(sl.staff == 0 for sl in m.slashes)
+                or any(t_staff == 0 for t_staff, _, _ in m.transpose_changes)
             )
-            for m in part_measures
-        ]
+            if not needs_fix:
+                norm_measures.append(m)
+            else:
+                norm_measures.append(
+                    replace(
+                        m,
+                        context_changes=tuple(
+                            (1 if c_staff == 0 else c_staff, c_onset, c_kind, c_val)
+                            for c_staff, c_onset, c_kind, c_val in m.context_changes
+                        ),
+                        measure_repeats=tuple(
+                            replace(mr, staff=1 if mr.staff == 0 else mr.staff)
+                            for mr in m.measure_repeats
+                        ),
+                        slashes=tuple(
+                            replace(sl, staff=1 if sl.staff == 0 else sl.staff)
+                            for sl in m.slashes
+                        ),
+                        transpose_changes=tuple(
+                            (1 if t_staff == 0 else t_staff, t_onset, t_spec)
+                            for t_staff, t_onset, t_spec in m.transpose_changes
+                        ),
+                    )
+                )
         return (
             [part_id],
             norm_measures,
@@ -527,12 +583,60 @@ def _split_multistaff_part(
                     ov_key = (n.voice, n.onset, n.grace)
                     new_is_chord = ov_key in seen_ov
                     seen_ov.add(ov_key)
-                    s_notes.append(replace(n, staff=1, is_chord=new_is_chord))
+                    if n.staff == 1 and n.is_chord == new_is_chord:
+                        s_notes.append(n)
+                    else:
+                        s_notes.append(
+                            CERNote(
+                                staff=1,
+                                voice=n.voice,
+                                onset=n.onset,
+                                duration=n.duration,
+                                step=n.step,
+                                alter=n.alter,
+                                octave=n.octave,
+                                midi=n.midi,
+                                tie_start=n.tie_start,
+                                tie_stop=n.tie_stop,
+                                grace=n.grace,
+                                tuplet=n.tuplet,
+                                is_chord=new_is_chord,
+                                cue=n.cue,
+                                articulations=n.articulations,
+                                lyrics=n.lyrics,
+                                slur_starts=n.slur_starts,
+                                slur_stops=n.slur_stops,
+                                notehead=n.notehead,
+                                tremolo=n.tremolo,
+                            )
+                        )
                     s_note_ctxs.append(ctx)
 
-            s_rests = tuple(replace(r, staff=1) for r in m.rests if r.staff == s)
+            s_rests = tuple(
+                r
+                if r.staff == 1
+                else CERRest(
+                    staff=1,
+                    voice=r.voice,
+                    onset=r.onset,
+                    duration=r.duration,
+                    is_full_measure=r.is_full_measure,
+                    articulations=r.articulations,
+                )
+                for r in m.rests
+                if r.staff == s
+            )
             s_forwards_list: list[CERForward] = [
-                replace(f, staff=1) for f in m.forwards if f.staff == s
+                f
+                if f.staff == 1
+                else CERForward(
+                    staff=1,
+                    voice=f.voice,
+                    onset=f.onset,
+                    duration=f.duration,
+                )
+                for f in m.forwards
+                if f.staff == s
             ]
 
             # Credit cross-staff voice events from sibling staves via synthetic CERForward
@@ -575,16 +679,69 @@ def _split_multistaff_part(
                             )
                         )
 
-            s_dirs = tuple(replace(d, staff=1) for d in m.directions if d.staff == s)
-            s_fb = tuple(replace(fb, staff=1) for fb in m.figured_bass if fb.staff == s)
-            s_pedals = tuple(replace(p, staff=1) for p in m.pedals if p.staff == s)
+            s_dirs = tuple(
+                d
+                if d.staff == 1
+                else CERDirection(
+                    kind=d.kind,
+                    value=d.value,
+                    staff=1,
+                    onset=d.onset,
+                    end_onset=d.end_onset,
+                )
+                for d in m.directions
+                if d.staff == s
+            )
+            s_fb = tuple(
+                fb
+                if fb.staff == 1
+                else CERFiguredBass(
+                    staff=1,
+                    onset=fb.onset,
+                    figures=fb.figures,
+                    duration=fb.duration,
+                    parentheses=fb.parentheses,
+                )
+                for fb in m.figured_bass
+                if fb.staff == s
+            )
+            s_pedals = tuple(
+                p
+                if p.staff == 1
+                else CERPedal(
+                    pedal_type=p.pedal_type,
+                    staff=1,
+                    onset=p.onset,
+                    line=p.line,
+                    sign=p.sign,
+                )
+                for p in m.pedals
+                if p.staff == s
+            )
             s_mreps = tuple(
-                replace(mr, staff=1)
+                mr
+                if mr.staff == 1
+                else CERMeasureRepeat(
+                    staff=1,
+                    onset=mr.onset,
+                    repeat_type=mr.repeat_type,
+                    num_measures=mr.num_measures,
+                    slashes=mr.slashes,
+                )
                 for mr in m.measure_repeats
                 if mr.staff == 0 or mr.staff == s
             )
             s_slashes = tuple(
-                replace(sl, staff=1)
+                sl
+                if sl.staff == 1
+                else CERSlash(
+                    staff=1,
+                    onset=sl.onset,
+                    slash_type=sl.slash_type,
+                    use_stems=sl.use_stems,
+                    beat_type=sl.beat_type,
+                    dots=sl.dots,
+                )
                 for sl in m.slashes
                 if sl.staff == 0 or sl.staff == s
             )
@@ -718,6 +875,9 @@ def parse_musicxml(xml_str: str) -> CERScore:
         part_system_breaks: list[int] = []
 
         divisions: Fraction = Fraction(1)
+        four_divisions: Fraction = Fraction(4)
+        dur_cache: dict[str, tuple[Fraction, Fraction]] = {}
+        staff_ctx_cache: dict[int, CERContext] = {}
         num_staves = 1
         part_max_staff = 1
         staff_clefs: dict[int, str] = {1: "G2"}
@@ -796,12 +956,15 @@ def parse_musicxml(xml_str: str) -> CERScore:
                         part_system_breaks.append(m_idx)
 
                 elif tag == "attributes":
+                    staff_ctx_cache.clear()
                     is_mid_context = initialized_context or _snap_rational(cursor) > 0
 
                     div_txt = _child_text(child, "divisions")
                     if div_txt:
                         parsed_div = _parse_fraction(div_txt)
-                        divisions = parsed_div if parsed_div > 0 else Fraction(0)
+                        divisions = parsed_div if parsed_div > 0 else _FRAC_ZERO
+                        four_divisions = 4 * divisions
+                        dur_cache.clear()
 
                     staves_txt = _child_text(child, "staves")
                     if staves_txt:
@@ -1109,6 +1272,7 @@ def parse_musicxml(xml_str: str) -> CERScore:
                                         (dir_staff, dir_onset, "ottava", str(new_ott))
                                     )
                                 staff_ottava[dir_staff] = new_ott
+                                staff_ctx_cache.pop(dir_staff, None)
                             elif dt_tag == "metronome":
                                 pm = _nfc(_child_text(dt_child, "per-minute"))
                                 beat_unit = _nfc(_child_text(dt_child, "beat-unit"))
@@ -1233,33 +1397,112 @@ def parse_musicxml(xml_str: str) -> CERScore:
 
                 elif tag == "note":
                     initialized_context = True
-                    is_grace = _find_child(child, "grace") is not None
-                    is_chord = _find_child(child, "chord") is not None
-                    is_cue = _find_child(child, "cue") is not None
-                    rest_el = _find_child(child, "rest")
-                    pitch_el = _find_child(child, "pitch")
-                    unpitched_el = _find_child(child, "unpitched")
+                    is_grace = False
+                    is_chord = False
+                    is_cue = False
+                    rest_el: ET.Element | None = None
+                    pitch_el: ET.Element | None = None
+                    unpitched_el: ET.Element | None = None
+                    voice_el: ET.Element | None = None
+                    staff_el: ET.Element | None = None
+                    dur_el: ET.Element | None = None
+                    nh_el: ET.Element | None = None
+                    tm_el: ET.Element | None = None
+                    tie_start = False
+                    tie_stop = False
+                    notations_els: list[ET.Element] | None = None
+                    lyric_els: list[ET.Element] | None = None
 
-                    voice = _child_text(child, "voice", "1")
-                    staff = _validate_staff_number(
-                        _parse_int(_child_text(child, "staff", "1"), 1), "note staff"
-                    )
-                    part_max_staff = max(part_max_staff, staff)
-                    staff_clefs.setdefault(staff, "F4" if staff == 2 else "G2")
-                    staff_ottava.setdefault(staff, 0)
-                    staff_time.setdefault(staff, part_time)
-                    staff_senza_misura.setdefault(staff, part_senza_misura)
+                    for sub in child:
+                        stag = sub.tag
+                        if "}" in stag:
+                            stag = stag.rsplit("}", 1)[1]
+                        if stag == "pitch":
+                            if pitch_el is None:
+                                pitch_el = sub
+                        elif stag == "duration":
+                            if dur_el is None:
+                                dur_el = sub
+                        elif stag == "voice":
+                            if voice_el is None:
+                                voice_el = sub
+                        elif stag == "staff":
+                            if staff_el is None:
+                                staff_el = sub
+                        elif stag == "rest":
+                            if rest_el is None:
+                                rest_el = sub
+                        elif stag == "chord":
+                            is_chord = True
+                        elif stag == "notations":
+                            if notations_els is None:
+                                notations_els = [sub]
+                            else:
+                                notations_els.append(sub)
+                        elif stag == "tie":
+                            t_type = sub.attrib.get("type", "").lower()
+                            if t_type == "start":
+                                tie_start = True
+                            elif t_type == "stop":
+                                tie_stop = True
+                        elif stag == "lyric":
+                            if lyric_els is None:
+                                lyric_els = [sub]
+                            else:
+                                lyric_els.append(sub)
+                        elif stag == "grace":
+                            is_grace = True
+                        elif stag == "cue":
+                            is_cue = True
+                        elif stag == "time-modification":
+                            if tm_el is None:
+                                tm_el = sub
+                        elif stag == "notehead":
+                            if nh_el is None:
+                                nh_el = sub
+                        elif stag == "unpitched":
+                            if unpitched_el is None:
+                                unpitched_el = sub
+
+                    if voice_el is not None and voice_el.text is not None:
+                        v_stripped = voice_el.text.strip()
+                        voice = v_stripped if v_stripped else "1"
+                    else:
+                        voice = "1"
+                    if staff_el is not None and staff_el.text is not None:
+                        s_stripped = staff_el.text.strip()
+                        staff_raw = _parse_int(s_stripped, 1) if s_stripped else 1
+                    else:
+                        staff_raw = 1
+                    staff = 1 if staff_raw == 1 else _validate_staff_number(staff_raw, "note staff")
+                    if staff > part_max_staff:
+                        part_max_staff = staff
+                    if staff not in staff_clefs:
+                        staff_clefs[staff] = "F4" if staff == 2 else "G2"
+                        staff_ottava.setdefault(staff, 0)
+                        staff_time.setdefault(staff, part_time)
+                        staff_senza_misura.setdefault(staff, part_senza_misura)
 
                     cur_time_num, cur_time_den = staff_time[staff]
 
-                    dur_txt = _child_text(child, "duration")
+                    if dur_el is not None and dur_el.text is not None:
+                        dur_txt = dur_el.text.strip()
+                    else:
+                        dur_txt = ""
                     if is_grace:
-                        raw_dur = Fraction(0)
+                        raw_dur = _FRAC_ZERO
+                        dur = _FRAC_ZERO
                     elif dur_txt and divisions > 0:
-                        raw_dur = max(Fraction(0), _parse_fraction(dur_txt) / (4 * divisions))
+                        cached_d = dur_cache.get(dur_txt)
+                        if cached_d is not None:
+                            raw_dur, dur = cached_d
+                        else:
+                            raw_dur = max(_FRAC_ZERO, _parse_fraction(dur_txt) / four_divisions)
+                            dur = _snap_rational(raw_dur)
+                            dur_cache[dur_txt] = (raw_dur, dur)
                     else:
                         raw_dur = _duration_from_type(child)
-                    dur = _snap_rational(raw_dur)
+                        dur = _snap_rational(raw_dur)
 
                     onset = (
                         _snap_rational(cursor)
@@ -1272,15 +1515,19 @@ def parse_musicxml(xml_str: str) -> CERScore:
 
                     if rest_el is not None:
                         is_full = rest_el.attrib.get("measure", "no").lower() == "yes"
-                        expected_m_dur = Fraction(cur_time_num, cur_time_den)
                         if is_full and (dur == 0 or dur == Fraction(1, 1)):
+                            expected_m_dur = Fraction(cur_time_num, cur_time_den)
                             dur = expected_m_dur
                             raw_dur = expected_m_dur
-                        rest_artics: list[str] = []
-                        for not_el in _iter_children(child, "notations"):
-                            for sub_not in not_el:
-                                if _local_tag(sub_not.tag) == "fermata":
-                                    rest_artics.append("fermata")
+                        if notations_els:
+                            rest_artics: list[str] = []
+                            for not_el in notations_els:
+                                for sub_not in not_el:
+                                    if _local_tag(sub_not.tag) == "fermata":
+                                        rest_artics.append("fermata")
+                            rest_artics_t = tuple(sorted(rest_artics)) if rest_artics else ()
+                        else:
+                            rest_artics_t = ()
                         rests.append(
                             CERRest(
                                 staff=staff,
@@ -1288,31 +1535,68 @@ def parse_musicxml(xml_str: str) -> CERScore:
                                 onset=onset,
                                 duration=dur,
                                 is_full_measure=is_full,
-                                articulations=tuple(sorted(rest_artics)),
+                                articulations=rest_artics_t,
                             )
                         )
                     elif pitch_el is not None or unpitched_el is not None:
                         if pitch_el is not None:
-                            step = _child_text(pitch_el, "step", "C").upper()
-                            if step not in STEP_TO_SEMITONE:
+                            step_el: ET.Element | None = None
+                            alter_el: ET.Element | None = None
+                            oct_el: ET.Element | None = None
+                            for p_sub in pitch_el:
+                                ptag = p_sub.tag
+                                if "}" in ptag:
+                                    ptag = ptag.rsplit("}", 1)[1]
+                                if ptag == "step":
+                                    if step_el is None:
+                                        step_el = p_sub
+                                elif ptag == "octave":
+                                    if oct_el is None:
+                                        oct_el = p_sub
+                                elif ptag == "alter":
+                                    if alter_el is None:
+                                        alter_el = p_sub
+                            if step_el is not None and step_el.text is not None:
+                                st_s = step_el.text.strip()
+                                step = st_s.upper() if st_s else "C"
+                            else:
+                                step = "C"
+                            semi = STEP_TO_SEMITONE.get(step)
+                            if semi is None:
                                 raise ValueError(f"Invalid pitch step {step!r}.")
-                            alt_frac = _parse_fraction(_child_text(pitch_el, "alter", "0"))
-                            try:
-                                alt_float = float(alt_frac)
-                            except ArithmeticError as exc:
-                                raise ValueError(
-                                    f"Invalid pitch alter {alt_frac!r}: {exc}"
-                                ) from exc
-                            alter: int | float = (
-                                int(alt_frac) if alt_frac.denominator == 1 else alt_float
-                            )
-                            octave = _parse_int(_child_text(pitch_el, "octave", "4"), 4)
+                            if alter_el is not None and alter_el.text is not None:
+                                alt_s = alter_el.text.strip()
+                                if alt_s:
+                                    alt_frac = _parse_fraction(alt_s)
+                                    try:
+                                        alt_float = float(alt_frac)
+                                    except ArithmeticError as exc:
+                                        raise ValueError(
+                                            f"Invalid pitch alter {alt_frac!r}: {exc}"
+                                        ) from exc
+                                    alter: int | float = (
+                                        int(alt_frac) if alt_frac.denominator == 1 else alt_float
+                                    )
+                                else:
+                                    alter = 0
+                                    alt_float = 0.0
+                            else:
+                                alter = 0
+                                alt_float = 0.0
+                            if oct_el is not None and oct_el.text is not None:
+                                oct_s = oct_el.text.strip()
+                                octave = _parse_int(oct_s, 4) if oct_s else 4
+                            else:
+                                octave = 4
                             tr_shift = staff_transpose.get(staff, part_transpose)
                             try:
-                                midi = (
-                                    int(round((octave + 1) * 12 + STEP_TO_SEMITONE[step] + alt_float))
-                                    + tr_shift
-                                )
+                                if isinstance(alter, int) and -1000000 <= octave <= 1000000:
+                                    midi = (octave + 1) * 12 + semi + alter + tr_shift
+                                else:
+                                    midi = (
+                                        int(round((octave + 1) * 12 + semi + alt_float))
+                                        + tr_shift
+                                    )
                             except ArithmeticError as exc:
                                 raise ValueError(
                                     f"Overflow computing MIDI pitch: {exc}"
@@ -1326,74 +1610,78 @@ def parse_musicxml(xml_str: str) -> CERScore:
                             octave = _parse_int(_child_text(unpitched_el, "display-octave", "4"), 4)
                             midi = (octave + 1) * 12 + STEP_TO_SEMITONE[step]
 
-                        tie_start = False
-                        tie_stop = False
-                        for tie_el in _iter_children(child, "tie"):
-                            t_type = tie_el.attrib.get("type", "").lower()
-                            if t_type == "start":
-                                tie_start = True
-                            elif t_type == "stop":
-                                tie_stop = True
-
                         tuplet: tuple[int, int] | None = None
-                        tm_el = _find_child(child, "time-modification")
                         if tm_el is not None:
                             act_txt = _child_text(tm_el, "actual-notes")
                             norm_txt = _child_text(tm_el, "normal-notes")
                             if act_txt and norm_txt:
                                 tuplet = (_parse_int(act_txt, 1), _parse_int(norm_txt, 1))
 
-                        artics: list[str] = []
+                        artics_t: tuple[str, ...] = ()
                         slur_starts = 0
                         slur_stops = 0
                         tremolo: tuple[str, int] | None = None
-                        for not_el in _iter_children(child, "notations"):
-                            for sub_not in not_el:
-                                sn_tag = _local_tag(sub_not.tag)
-                                if sn_tag in ("articulations", "ornaments", "technical"):
-                                    for item in sub_not:
-                                        item_tag = _local_tag(item.tag)
-                                        artics.append(item_tag)
-                                        if sn_tag == "ornaments" and item_tag == "tremolo":
-                                            t_kind = item.attrib.get("type", "single").lower().strip() or "single"
-                                            t_marks = _parse_int(item.text or "", 0)
-                                            tremolo = (t_kind, t_marks)
-                                elif sn_tag in ("fermata", "arpeggiate"):
-                                    artics.append(sn_tag)
-                                elif sn_tag == "slur":
-                                    s_type = sub_not.attrib.get("type", "").lower()
-                                    if s_type == "start":
-                                        slur_starts += 1
-                                    elif s_type == "stop":
-                                        slur_stops += 1
-                                elif sn_tag == "tied":
-                                    t_type = sub_not.attrib.get("type", "").lower()
-                                    if t_type == "start":
-                                        tie_start = True
-                                    elif t_type == "stop":
-                                        tie_stop = True
-                                    elif t_type == "continue":
-                                        tie_start = True
-                                        tie_stop = True
+                        if notations_els:
+                            artics: list[str] = []
+                            for not_el in notations_els:
+                                for sub_not in not_el:
+                                    sn_tag = _local_tag(sub_not.tag)
+                                    if sn_tag in ("articulations", "ornaments", "technical"):
+                                        for item in sub_not:
+                                            item_tag = _local_tag(item.tag)
+                                            artics.append(item_tag)
+                                            if sn_tag == "ornaments" and item_tag == "tremolo":
+                                                t_kind = item.attrib.get("type", "single").lower().strip() or "single"
+                                                t_marks = _parse_int(item.text or "", 0)
+                                                tremolo = (t_kind, t_marks)
+                                    elif sn_tag in ("fermata", "arpeggiate"):
+                                        artics.append(sn_tag)
+                                    elif sn_tag == "slur":
+                                        s_type = sub_not.attrib.get("type", "").lower()
+                                        if s_type == "start":
+                                            slur_starts += 1
+                                        elif s_type == "stop":
+                                            slur_stops += 1
+                                    elif sn_tag == "tied":
+                                        t_type = sub_not.attrib.get("type", "").lower()
+                                        if t_type == "start":
+                                            tie_start = True
+                                        elif t_type == "stop":
+                                            tie_stop = True
+                                        elif t_type == "continue":
+                                            tie_start = True
+                                            tie_stop = True
+                            if artics:
+                                artics_t = tuple(sorted(artics))
 
-                        nh_raw = _child_text(child, "notehead").lower()
-                        notehead: str | None = (
-                            nh_raw if (nh_raw and nh_raw != "normal") else None
-                        )
+                        if nh_el is not None and nh_el.text is not None:
+                            nh_raw = nh_el.text.strip().lower()
+                            notehead: str | None = (
+                                nh_raw if (nh_raw and nh_raw != "normal") else None
+                            )
+                        else:
+                            notehead = None
 
-                        lyrics_list: list[str] = []
-                        for lyr_el in _iter_children(child, "lyric"):
-                            syl = _nfc(_child_text(lyr_el, "text"))
-                            if syl:
-                                lyrics_list.append(syl)
+                        if lyric_els:
+                            lyrics_list: list[str] = []
+                            for lyr_el in lyric_els:
+                                syl = _nfc(_child_text(lyr_el, "text"))
+                                if syl:
+                                    lyrics_list.append(syl)
+                            lyrics_t = tuple(lyrics_list)
+                        else:
+                            lyrics_t = ()
 
-                        ctx = CERContext(
-                            clef=staff_clefs[staff],
-                            key_fifths=key_fifths,
-                            time_num=cur_time_num,
-                            time_den=cur_time_den,
-                            ottava=staff_ottava[staff],
-                        )
+                        ctx = staff_ctx_cache.get(staff)
+                        if ctx is None:
+                            ctx = CERContext(
+                                clef=staff_clefs[staff],
+                                key_fifths=key_fifths,
+                                time_num=cur_time_num,
+                                time_den=cur_time_den,
+                                ottava=staff_ottava[staff],
+                            )
+                            staff_ctx_cache[staff] = ctx
                         notes.append(
                             CERNote(
                                 staff=staff,
@@ -1410,8 +1698,8 @@ def parse_musicxml(xml_str: str) -> CERScore:
                                 tuplet=tuplet,
                                 is_chord=is_chord,
                                 cue=is_cue,
-                                articulations=tuple(sorted(artics)),
-                                lyrics=tuple(lyrics_list),
+                                articulations=artics_t,
+                                lyrics=lyrics_t,
                                 slur_starts=slur_starts,
                                 slur_stops=slur_stops,
                                 notehead=notehead,
@@ -1563,34 +1851,41 @@ def _read_zip_member_capped(
 def read_musicxml_text(path: str | Path) -> str:
     """Read raw MusicXML text from a .musicxml, .xml, or compressed .mxl file safely."""
     p = Path(path)
-    if zipfile.is_zipfile(p):
-        with zipfile.ZipFile(p, "r") as zf:
-            target: str | None = None
-            names = zf.namelist()
-            if "META-INF/container.xml" in names:
-                try:
-                    c_bytes = _read_zip_member_capped(zf, "META-INF/container.xml")
-                    c_root = ET.fromstring(c_bytes.decode("utf-8-sig"))
-                    for elem in c_root.iter():
-                        if _local_tag(elem.tag) == "rootfile":
-                            fp = elem.attrib.get("full-path", "").strip()
-                            if fp and fp in names:
-                                target = fp
-                                break
-                except (ET.ParseError, UnicodeDecodeError):
-                    target = None
-            if target is None:
-                for name in names:
-                    low = name.lower()
-                    if not low.startswith("meta-inf/") and (
-                        low.endswith(".musicxml") or low.endswith(".xml")
-                    ):
-                        target = name
-                        break
-            if target is None:
-                raise ValueError(f"No MusicXML rootfile found inside archive {p}.")
-            return _read_zip_member_capped(zf, target).decode("utf-8-sig")
-    return p.read_text(encoding="utf-8-sig")
+    raw = p.read_bytes()
+    if b"PK\x05\x06" in raw:
+        buf = io.BytesIO(raw)
+        if zipfile.is_zipfile(buf):
+            buf.seek(0)
+            with zipfile.ZipFile(buf, "r") as zf:
+                target: str | None = None
+                names = zf.namelist()
+                if "META-INF/container.xml" in names:
+                    try:
+                        c_bytes = _read_zip_member_capped(zf, "META-INF/container.xml")
+                        c_root = ET.fromstring(c_bytes.decode("utf-8-sig"))
+                        for elem in c_root.iter():
+                            if _local_tag(elem.tag) == "rootfile":
+                                fp = elem.attrib.get("full-path", "").strip()
+                                if fp and fp in names:
+                                    target = fp
+                                    break
+                    except (ET.ParseError, UnicodeDecodeError):
+                        target = None
+                if target is None:
+                    for name in names:
+                        low = name.lower()
+                        if not low.startswith("meta-inf/") and (
+                            low.endswith(".musicxml") or low.endswith(".xml")
+                        ):
+                            target = name
+                            break
+                if target is None:
+                    raise ValueError(f"No MusicXML rootfile found inside archive {p}.")
+                return _read_zip_member_capped(zf, target).decode("utf-8-sig")
+    text = raw.decode("utf-8-sig")
+    if "\r" in text:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return text
 
 
 def parse_musicxml_file(path: str | Path) -> CERScore:
@@ -1600,23 +1895,49 @@ def parse_musicxml_file(path: str | Path) -> CERScore:
 
 def _measure_similarity(m_pred: CERMeasure, m_gt: CERMeasure) -> float:
     """Measure similarity: 0.7 * Dice(multiset(p, d)) + 0.3 * barline_match when Dice > 0."""
-    c_pred: Counter[Hashable] = Counter((n.midi, n.duration) for n in m_pred.notes)
-    c_gt: Counter[Hashable] = Counter((n.midi, n.duration) for n in m_gt.notes)
-    total = sum(c_pred.values()) + sum(c_gt.values())
+    n_p = len(m_pred.notes)
+    n_g = len(m_gt.notes)
+    total = n_p + n_g
     if total == 0:
-        r_pred: Counter[Hashable] = Counter(r.duration for r in m_pred.rests)
-        r_gt: Counter[Hashable] = Counter(r.duration for r in m_gt.rests)
-        r_total = sum(r_pred.values()) + sum(r_gt.values())
+        r_p = len(m_pred.rests)
+        r_g = len(m_gt.rests)
+        r_total = r_p + r_g
         if r_total == 0:
             dice = 1.0
+        elif r_p == 0 or r_g == 0:
+            return 0.0
         else:
-            dice = (2.0 * _multiset_intersection_size(r_pred, r_gt)) / r_total
+            r_pred: dict[tuple[int, int], int] = {}
+            for r in m_pred.rests:
+                rk = (r.duration.numerator, r.duration.denominator)
+                r_pred[rk] = r_pred.get(rk, 0) + 1
+            r_gt: dict[tuple[int, int], int] = {}
+            for r in m_gt.rests:
+                rk = (r.duration.numerator, r.duration.denominator)
+                r_gt[rk] = r_gt.get(rk, 0) + 1
+            inter = _multiset_intersection_size(r_pred, r_gt)
+            if inter == 0:
+                return 0.0
+            dice = (2.0 * inter) / r_total
+    elif n_p == 0 or n_g == 0:
+        return 0.0
     else:
-        dice = (2.0 * _multiset_intersection_size(c_pred, c_gt)) / total
+        c_pred: dict[tuple[int, int, int], int] = {}
+        for n in m_pred.notes:
+            nk = (n.midi, n.duration.numerator, n.duration.denominator)
+            c_pred[nk] = c_pred.get(nk, 0) + 1
+        c_gt: dict[tuple[int, int, int], int] = {}
+        for n in m_gt.notes:
+            nk = (n.midi, n.duration.numerator, n.duration.denominator)
+            c_gt[nk] = c_gt.get(nk, 0) + 1
+        inter = _multiset_intersection_size(c_pred, c_gt)
+        if inter == 0:
+            return 0.0
+        dice = (2.0 * inter) / total
     if dice <= 0.0:
         return 0.0
     bar_match = (
-        1.0
+        0.3
         if (
             m_pred.barline_left == m_gt.barline_left
             and m_pred.barline_right == m_gt.barline_right
@@ -1626,7 +1947,43 @@ def _measure_similarity(m_pred: CERMeasure, m_gt: CERMeasure) -> float:
         )
         else 0.0
     )
-    return 0.7 * dice + 0.3 * bar_match
+    return 0.7 * dice + bar_match
+
+
+def _precompute_measure_align_sigs(
+    measures: Sequence[CERMeasure],
+) -> list[
+    tuple[
+        dict[tuple[int, int, int], int],
+        int,
+        dict[tuple[int, int], int] | None,
+        int,
+        tuple[str, str, bool, bool, str | None],
+    ]
+]:
+    sigs = []
+    for m in measures:
+        n_len = len(m.notes)
+        if n_len > 0:
+            nc: dict[tuple[int, int, int], int] = {}
+            for n in m.notes:
+                nk = (n.midi, n.duration.numerator, n.duration.denominator)
+                nc[nk] = nc.get(nk, 0) + 1
+            rc = None
+            r_len = 0
+        else:
+            nc = {}
+            r_len = len(m.rests)
+            if r_len > 0:
+                rc = {}
+                for r in m.rests:
+                    rk = (r.duration.numerator, r.duration.denominator)
+                    rc[rk] = rc.get(rk, 0) + 1
+            else:
+                rc = None
+        bar = (m.barline_left, m.barline_right, m.repeat_start, m.repeat_end, m.volta)
+        sigs.append((nc, n_len, rc, r_len, bar))
+    return sigs
 
 
 def align_measures(
@@ -1644,32 +2001,63 @@ def align_measures(
     if m == 0:
         return [(i, None) for i in range(n)]
 
+    p_sigs = _precompute_measure_align_sigs(pred_measures)
+    g_sigs = _precompute_measure_align_sigs(gt_measures)
+    inter_fn = _multiset_intersection_size
+
     dp = [[0.0] * (m + 1) for _ in range(n + 1)]
     bt = [[0] * (m + 1) for _ in range(n + 1)]  # 0=diag, 1=up (pred gap), 2=left (gt gap)
 
     for i in range(1, n + 1):
         dp[i][0] = -gap_penalty * i
         bt[i][0] = 1
+    dp0 = dp[0]
+    bt0 = bt[0]
     for j in range(1, m + 1):
-        dp[0][j] = -gap_penalty * j
-        bt[0][j] = 2
+        dp0[j] = -gap_penalty * j
+        bt0[j] = 2
 
     for i in range(1, n + 1):
-        mp = pred_measures[i - 1]
+        p_nc, p_nlen, p_rc, p_rlen, p_bar = p_sigs[i - 1]
+        dp_prev = dp[i - 1]
+        dp_curr = dp[i]
+        bt_curr = bt[i]
         for j in range(1, m + 1):
-            sim = _measure_similarity(mp, gt_measures[j - 1])
-            diag = dp[i - 1][j - 1] + sim
-            up = dp[i - 1][j] - gap_penalty
-            left = dp[i][j - 1] - gap_penalty
-            if diag >= up and diag >= left:
-                dp[i][j] = diag
-                bt[i][j] = 0
-            elif up >= left:
-                dp[i][j] = up
-                bt[i][j] = 1
+            g_nc, g_nlen, g_rc, g_rlen, g_bar = g_sigs[j - 1]
+            tot_n = p_nlen + g_nlen
+            if tot_n == 0:
+                tot_r = p_rlen + g_rlen
+                if tot_r == 0:
+                    sim = 0.7 + (0.3 if p_bar == g_bar else 0.0)
+                elif p_rlen == 0 or g_rlen == 0:
+                    sim = 0.0
+                else:
+                    inter = inter_fn(p_rc, g_rc)  # type: ignore[arg-type]
+                    if inter == 0:
+                        sim = 0.0
+                    else:
+                        sim = 0.7 * ((2.0 * inter) / tot_r) + (0.3 if p_bar == g_bar else 0.0)
+            elif p_nlen == 0 or g_nlen == 0:
+                sim = 0.0
             else:
-                dp[i][j] = left
-                bt[i][j] = 2
+                inter = inter_fn(p_nc, g_nc)
+                if inter == 0:
+                    sim = 0.0
+                else:
+                    sim = 0.7 * ((2.0 * inter) / tot_n) + (0.3 if p_bar == g_bar else 0.0)
+
+            diag = dp_prev[j - 1] + sim
+            up = dp_prev[j] - gap_penalty
+            left = dp_curr[j - 1] - gap_penalty
+            if diag >= up and diag >= left:
+                dp_curr[j] = diag
+                bt_curr[j] = 0
+            elif up >= left:
+                dp_curr[j] = up
+                bt_curr[j] = 1
+            else:
+                dp_curr[j] = left
+                bt_curr[j] = 2
 
     aligned: list[tuple[int | None, int | None]] = []
     i, j = n, m
@@ -1765,15 +2153,30 @@ def _optimal_voice_bijection(
     gt_rests: Sequence[CERRest],
 ) -> dict[str, str]:
     """Solve optimal voice-ID bijection pi: V_pred <-> V_gt maximizing matched events."""
-    v_pred = sorted({n.voice for n in pred_notes} | {r.voice for r in pred_rests})
-    v_gt = sorted({n.voice for n in gt_notes} | {r.voice for r in gt_rests})
-    if not v_pred or not v_gt:
+    v_pred_set = {n.voice for n in pred_notes}
+    if pred_rests:
+        v_pred_set.update(r.voice for r in pred_rests)
+    if not v_pred_set:
         return {}
+    v_gt_set = {n.voice for n in gt_notes}
+    if gt_rests:
+        v_gt_set.update(r.voice for r in gt_rests)
+    if not v_gt_set:
+        return {}
+    if len(v_pred_set) == 1 and len(v_gt_set) == 1:
+        return {next(iter(v_pred_set)): next(iter(v_gt_set))}
 
-    def _note_sig(n: CERNote) -> Hashable:
-        return (
-            n.onset,
-            n.duration,
+    v_pred = sorted(v_pred_set)
+    v_gt = sorted(v_gt_set)
+
+    pred_by_v: dict[str, dict[Hashable, int]] = {v: {} for v in v_pred}
+    for n in pred_notes:
+        d = pred_by_v[n.voice]
+        sig = (
+            n.onset.numerator,
+            n.onset.denominator,
+            n.duration.numerator,
+            n.duration.denominator,
             n.step,
             n.alter,
             n.octave,
@@ -1781,21 +2184,32 @@ def _optimal_voice_bijection(
             n.tuplet,
             n.cue,
         )
-
-    def _rest_sig(r: CERRest) -> Hashable:
-        return ("R", r.onset, r.duration)
-
-    pred_by_v: dict[str, Counter[Hashable]] = {v: Counter() for v in v_pred}
-    for n in pred_notes:
-        pred_by_v[n.voice][_note_sig(n)] += 1
+        d[sig] = d.get(sig, 0) + 1
     for r in pred_rests:
-        pred_by_v[r.voice][_rest_sig(r)] += 1
+        d = pred_by_v[r.voice]
+        sig = ("R", r.onset.numerator, r.onset.denominator, r.duration.numerator, r.duration.denominator)
+        d[sig] = d.get(sig, 0) + 1
 
-    gt_by_v: dict[str, Counter[Hashable]] = {v: Counter() for v in v_gt}
+    gt_by_v: dict[str, dict[Hashable, int]] = {v: {} for v in v_gt}
     for n in gt_notes:
-        gt_by_v[n.voice][_note_sig(n)] += 1
+        d = gt_by_v[n.voice]
+        sig = (
+            n.onset.numerator,
+            n.onset.denominator,
+            n.duration.numerator,
+            n.duration.denominator,
+            n.step,
+            n.alter,
+            n.octave,
+            n.grace,
+            n.tuplet,
+            n.cue,
+        )
+        d[sig] = d.get(sig, 0) + 1
     for r in gt_rests:
-        gt_by_v[r.voice][_rest_sig(r)] += 1
+        d = gt_by_v[r.voice]
+        sig = ("R", r.onset.numerator, r.onset.denominator, r.duration.numerator, r.duration.denominator)
+        d[sig] = d.get(sig, 0) + 1
 
     weights = [
         [_multiset_intersection_size(pred_by_v[vp], gt_by_v[vg]) for vg in v_gt]
@@ -1908,6 +2322,122 @@ def _compute_bsvr(measures: Sequence[CERMeasure]) -> float:
     if total == 0:
         return 1.0
     return valid / total
+
+
+def _extract_sounding_event_counts(
+    score: CERScore,
+    forced_measure_lens: Mapping[tuple[str, int], Fraction] | None = None,
+) -> tuple[dict[tuple[int, int, int, int, int], int], int]:
+    """Fast internal variant of _extract_sounding_events using 5-int tuple keys."""
+    events: dict[tuple[int, int, int, int, int], int] = {}
+    total_events = 0
+
+    base_m_nominal: dict[tuple[str, int], Fraction] = {}
+    base_m_actual: dict[tuple[str, int], Fraction] = {}
+    base_m_partial_flag: dict[tuple[str, int], bool] = {}
+    base_m_max_idx: dict[str, int] = {}
+
+    for m in score.measures:
+        bpid = _base_part_id(m.part_id)
+        key_bm = (bpid, m.index)
+        prev_max = base_m_max_idx.get(bpid, -1)
+        if m.index > prev_max:
+            base_m_max_idx[bpid] = m.index
+        if key_bm not in base_m_nominal:
+            ctx0 = m.contexts.get(1) or next(iter(m.contexts.values()), CERContext())
+            base_m_nominal[key_bm] = Fraction(ctx0.time_num, ctx0.time_den)
+        if m.is_implicit or m.is_senza_misura:
+            base_m_partial_flag[key_bm] = True
+        max_end = _FRAC_ZERO
+        for n in m.notes:
+            if not n.grace:
+                end = n.onset + n.duration
+                if end > max_end:
+                    max_end = end
+        for r in m.rests:
+            end = r.onset + r.duration
+            if end > max_end:
+                max_end = end
+        for f in m.forwards:
+            end = f.onset + f.duration
+            if end > max_end:
+                max_end = end
+        prev_act = base_m_actual.get(key_bm)
+        if prev_act is None or max_end > prev_act:
+            base_m_actual[key_bm] = max_end
+
+    part_offset: dict[str, Fraction] = {}
+    notes_by_base: dict[str, list[tuple[Fraction, int, CERNote]]] = defaultdict(list)
+
+    for m in score.measures:
+        bpid = _base_part_id(m.part_id)
+        key_bm = (bpid, m.index)
+        m_start = part_offset.get(m.part_id, _FRAC_ZERO)
+        nom_len = base_m_nominal[key_bm]
+        act_len = base_m_actual.get(key_bm, _FRAC_ZERO)
+        is_partial_bar = base_m_partial_flag.get(key_bm, False) or (
+            base_m_max_idx.get(bpid, 0) >= 1
+            and (m.index == 0 or m.index == base_m_max_idx[bpid])
+            and _FRAC_ZERO < act_len < nom_len
+        )
+        m_len = act_len if (is_partial_bar and act_len > 0) else nom_len
+        if forced_measure_lens is not None:
+            fl = forced_measure_lens.get((m.part_id, m.index))
+            if fl is not None:
+                m_len = fl
+
+        if m.notes:
+            nb = notes_by_base[bpid]
+            m_idx = m.index
+            for n in m.notes:
+                if not n.grace:
+                    nb.append((m_start + n.onset, m_idx, n))
+
+        part_offset[m.part_id] = m_start + m_len
+
+    for bpid, note_entries in notes_by_base.items():
+        note_entries.sort(key=lambda item: (item[0], item[1], 0 if item[2].tie_stop else 1))
+        active_ties: dict[tuple[str, str, int], tuple[Fraction, Fraction]] = {}
+
+        for abs_onset, _m_idx, n in note_entries:
+            key = (bpid, n.voice, n.midi)
+            if n.tie_stop and key in active_ties:
+                start_on, acc_dur = active_ties[key]
+                end_on = start_on + acc_dur
+                if end_on == abs_onset:
+                    active_ties.pop(key)
+                    total_dur = acc_dur + n.duration
+                    if n.tie_start:
+                        active_ties[key] = (start_on, total_dur)
+                    else:
+                        ek = (n.midi, start_on.numerator, start_on.denominator, total_dur.numerator, total_dur.denominator)
+                        events[ek] = events.get(ek, 0) + 1
+                        total_events += 1
+                    continue
+                if end_on < abs_onset:
+                    active_ties.pop(key)
+                    ek = (n.midi, start_on.numerator, start_on.denominator, acc_dur.numerator, acc_dur.denominator)
+                    events[ek] = events.get(ek, 0) + 1
+                    total_events += 1
+
+            if n.tie_start:
+                if key in active_ties:
+                    old_start, old_dur = active_ties.pop(key)
+                    ek = (n.midi, old_start.numerator, old_start.denominator, old_dur.numerator, old_dur.denominator)
+                    events[ek] = events.get(ek, 0) + 1
+                    total_events += 1
+                active_ties[key] = (abs_onset, n.duration)
+            else:
+                ek = (n.midi, abs_onset.numerator, abs_onset.denominator, n.duration.numerator, n.duration.denominator)
+                events[ek] = events.get(ek, 0) + 1
+                total_events += 1
+
+        for (_, _, midi), (start_on, acc_dur) in active_ties.items():
+            ek = (midi, start_on.numerator, start_on.denominator, acc_dur.numerator, acc_dur.denominator)
+            events[ek] = events.get(ek, 0) + 1
+            total_events += 1
+
+    return events, total_events
 
 
 def _extract_sounding_events(
@@ -2272,19 +2802,25 @@ def _align_parts_and_measures(
     if not gt_parts:
         return [(p_idx, None) for p_idx in range(len(pred_measures))], {}
 
-    def _part_note_counter(items: list[tuple[int, CERMeasure]]) -> Counter[Hashable]:
-        c: Counter[Hashable] = Counter()
+    def _part_note_counter(items: list[tuple[int, CERMeasure]]) -> tuple[dict[tuple[int, int, int], int], int]:
+        c: dict[tuple[int, int, int], int] = {}
+        tot = 0
         for _, m in items:
+            tot += len(m.notes)
             for n in m.notes:
-                c[(n.midi, n.duration)] += 1
-        return c
+                k = (n.midi, n.duration.numerator, n.duration.denominator)
+                c[k] = c.get(k, 0) + 1
+        return c, tot
 
-    def _part_rest_counter(items: list[tuple[int, CERMeasure]]) -> Counter[Hashable]:
-        c: Counter[Hashable] = Counter()
+    def _part_rest_counter(items: list[tuple[int, CERMeasure]]) -> tuple[dict[tuple[int, int], int], int]:
+        c: dict[tuple[int, int], int] = {}
+        tot = 0
         for _, m in items:
+            tot += len(m.rests)
             for r in m.rests:
-                c[r.duration] += 1
-        return c
+                k = (r.duration.numerator, r.duration.denominator)
+                c[k] = c.get(k, 0) + 1
+        return c, tot
 
     def _part_initial_clef(items: list[tuple[int, CERMeasure]]) -> str:
         if not items:
@@ -2293,27 +2829,32 @@ def _align_parts_and_measures(
         ctx0 = m0.contexts.get(1) or next(iter(m0.contexts.values()), CERContext())
         return ctx0.clef
 
-    p_notes = [_part_note_counter(items) for _, items in pred_parts]
-    g_notes = [_part_note_counter(items) for _, items in gt_parts]
-    p_rests = [_part_rest_counter(items) for _, items in pred_parts]
-    g_rests = [_part_rest_counter(items) for _, items in gt_parts]
+    p_notes_t = [_part_note_counter(items) for _, items in pred_parts]
+    g_notes_t = [_part_note_counter(items) for _, items in gt_parts]
+    p_rests_t = [_part_rest_counter(items) for _, items in pred_parts]
+    g_rests_t = [_part_rest_counter(items) for _, items in gt_parts]
     p_clefs = [_part_initial_clef(items) for _, items in pred_parts]
     g_clefs = [_part_initial_clef(items) for _, items in gt_parts]
 
     weights: list[list[int]] = []
     for pi in range(len(pred_parts)):
+        p_nc, p_nt = p_notes_t[pi]
+        p_rc, p_rt = p_rests_t[pi]
+        p_cl = p_clefs[pi]
         row: list[int] = []
         for gi in range(len(gt_parts)):
-            tot_n = sum(p_notes[pi].values()) + sum(g_notes[gi].values())
+            g_nc, g_nt = g_notes_t[gi]
+            tot_n = p_nt + g_nt
             if tot_n > 0:
-                sim = (2.0 * _multiset_intersection_size(p_notes[pi], g_notes[gi])) / tot_n
+                sim = (2.0 * _multiset_intersection_size(p_nc, g_nc)) / tot_n
             else:
-                tot_r = sum(p_rests[pi].values()) + sum(g_rests[gi].values())
+                g_rc, g_rt = g_rests_t[gi]
+                tot_r = p_rt + g_rt
                 if tot_r > 0:
-                    sim = (2.0 * _multiset_intersection_size(p_rests[pi], g_rests[gi])) / tot_r
+                    sim = (2.0 * _multiset_intersection_size(p_rc, g_rc)) / tot_r
                 else:
                     sim = 1.0
-            clef_bonus = 0.05 if p_clefs[pi] == g_clefs[gi] else 0.0
+            clef_bonus = 0.05 if p_cl == g_clefs[gi] else 0.0
             pos_bonus = 0.001 if pi == gi else 0.0
             row.append(int(round((0.949 * sim + clef_bonus + pos_bonus) * 10000)))
         weights.append(row)
@@ -2362,6 +2903,7 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         pred_eff.measures, gt_eff.measures, gap_penalty=0.25
     )
 
+    gt_total_notes = gt_eff.total_notes
     gt_part_lengths: dict[str, int] = Counter(m.part_id for m in gt_eff.measures)
 
     matched_t1a = 0
@@ -2510,111 +3052,125 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             measure_ctx_mismatches += 1
 
         # Stage 2: per-staff optimal voice bijection
-        staves = sorted(
-            {n.staff for n in mp.notes}
-            | {n.staff for n in mg.notes}
-            | {r.staff for r in mp.rests}
-            | {r.staff for r in mg.rests}
+        mp_notes = mp.notes
+        mg_notes = mg.notes
+        mp_rests = mp.rests
+        mg_rests = mg.rests
+        all_staff_1 = (
+            all(n.staff == 1 for n in mp_notes)
+            and all(n.staff == 1 for n in mg_notes)
+            and all(r.staff == 1 for r in mp_rests)
+            and all(r.staff == 1 for r in mg_rests)
         )
-        voice_map_by_staff: dict[int, dict[str, str]] = {}
-        for s in staves:
-            p_sn = [n for n in mp.notes if n.staff == s]
-            g_sn = [n for n in mg.notes if n.staff == s]
-            p_sr = [r for r in mp.rests if r.staff == s]
-            g_sr = [r for r in mg.rests if r.staff == s]
-            voice_map_by_staff[s] = _optimal_voice_bijection(p_sn, g_sn, p_sr, g_sr)
+        if all_staff_1:
+            vm1 = _optimal_voice_bijection(mp_notes, mg_notes, mp_rests, mg_rests)
+            voice_map_by_staff: dict[int, dict[str, str]] = {1: vm1} if vm1 else {}
+        else:
+            staves = sorted(
+                {n.staff for n in mp_notes}
+                | {n.staff for n in mg_notes}
+                | {r.staff for r in mp_rests}
+                | {r.staff for r in mg_rests}
+            )
+            voice_map_by_staff = {}
+            for s in staves:
+                p_sn = [n for n in mp_notes if n.staff == s]
+                g_sn = [n for n in mg_notes if n.staff == s]
+                p_sr = [r for r in mp_rests if r.staff == s]
+                g_sr = [r for r in mg_rests if r.staff == s]
+                voice_map_by_staff[s] = _optimal_voice_bijection(p_sn, g_sn, p_sr, g_sr)
 
-        # Tier L1a: Sounding (midi, onset)
-        c_p_t1a: Counter[Hashable] = Counter((n.midi, n.onset) for n in mp.notes)
-        c_g_t1a: Counter[Hashable] = Counter((n.midi, n.onset) for n in mg.notes)
+        # Tiers L1a, L1b, L1c, and spelling in a single pass over pred & gt notes
+        c_p_t1a: dict[Hashable, int] = {}
+        c_p_t1b: dict[Hashable, int] = {}
+        c_p_spell: dict[Hashable, int] = {}
+        c_p_t1c: dict[Hashable, int] = {}
+        p_strict_with_ctx: dict[Hashable, list[CERContext]] = defaultdict(list)
+
+        for n, ctx in zip(mp_notes, mp.note_contexts):
+            on_n = n.onset.numerator
+            on_d = n.onset.denominator
+            du_n = n.duration.numerator
+            du_d = n.duration.denominator
+            ka = (n.midi, on_n, on_d)
+            c_p_t1a[ka] = c_p_t1a.get(ka, 0) + 1
+            kb = (n.midi, on_n, on_d, du_n, du_d, n.grace, n.tuplet)
+            c_p_t1b[kb] = c_p_t1b.get(kb, 0) + 1
+            ks = (n.midi, on_n, on_d, du_n, du_d, n.grace, n.tuplet, n.step, n.alter, n.octave)
+            c_p_spell[ks] = c_p_spell.get(ks, 0) + 1
+            mv = voice_map_by_staff.get(n.staff, {}).get(n.voice, n.voice)
+            kc = (n.midi, on_n, on_d, du_n, du_d, n.grace, n.tuplet, n.step, n.alter, n.octave, n.staff, mv, n.cue)
+            c_p_t1c[kc] = c_p_t1c.get(kc, 0) + 1
+            p_strict_with_ctx[kc].append(ctx)
+
+        c_g_t1a: dict[Hashable, int] = {}
+        c_g_t1b: dict[Hashable, int] = {}
+        c_g_spell: dict[Hashable, int] = {}
+        c_g_t1c: dict[Hashable, int] = {}
+        g_strict_with_ctx: dict[Hashable, list[CERContext]] = defaultdict(list)
+
+        for n, ctx in zip(mg_notes, mg.note_contexts):
+            on_n = n.onset.numerator
+            on_d = n.onset.denominator
+            du_n = n.duration.numerator
+            du_d = n.duration.denominator
+            ka = (n.midi, on_n, on_d)
+            c_g_t1a[ka] = c_g_t1a.get(ka, 0) + 1
+            kb = (n.midi, on_n, on_d, du_n, du_d, n.grace, n.tuplet)
+            c_g_t1b[kb] = c_g_t1b.get(kb, 0) + 1
+            ks = (n.midi, on_n, on_d, du_n, du_d, n.grace, n.tuplet, n.step, n.alter, n.octave)
+            c_g_spell[ks] = c_g_spell.get(ks, 0) + 1
+            kc = (n.midi, on_n, on_d, du_n, du_d, n.grace, n.tuplet, n.step, n.alter, n.octave, n.staff, n.voice, n.cue)
+            c_g_t1c[kc] = c_g_t1c.get(kc, 0) + 1
+            g_strict_with_ctx[kc].append(ctx)
+
         m_t1a = _multiset_intersection_size(c_p_t1a, c_g_t1a)
         matched_t1a += m_t1a
-
-        # Tier L1b: Rhythmic (midi, onset, duration, grace, tuplet)
-        c_p_t1b: Counter[Hashable] = Counter(
-            (n.midi, n.onset, n.duration, n.grace, n.tuplet) for n in mp.notes
-        )
-        c_g_t1b: Counter[Hashable] = Counter(
-            (n.midi, n.onset, n.duration, n.grace, n.tuplet) for n in mg.notes
-        )
         m_t1b = _multiset_intersection_size(c_p_t1b, c_g_t1b)
         matched_t1b += m_t1b
-
-        # Tier L1c: Strict Engraving (L1b + spelling + staff + mapped voice + cue; chord-order invariant)
-        def _strict_key(n: CERNote, mapped_v: str) -> Hashable:
-            return (
-                n.midi,
-                n.onset,
-                n.duration,
-                n.grace,
-                n.tuplet,
-                n.step,
-                n.alter,
-                n.octave,
-                n.staff,
-                mapped_v,
-                n.cue,
-            )
-
-        p_strict_with_ctx: dict[Hashable, list[CERContext]] = defaultdict(list)
-        g_strict_with_ctx: dict[Hashable, list[CERContext]] = defaultdict(list)
-        c_p_t1c: Counter[Hashable] = Counter()
-        c_g_t1c: Counter[Hashable] = Counter()
-
-        for n, ctx in zip(mp.notes, mp.note_contexts):
-            mv = voice_map_by_staff.get(n.staff, {}).get(n.voice, n.voice)
-            k = _strict_key(n, mv)
-            c_p_t1c[k] += 1
-            p_strict_with_ctx[k].append(ctx)
-
-        for n, ctx in zip(mg.notes, mg.note_contexts):
-            k = _strict_key(n, n.voice)
-            c_g_t1c[k] += 1
-            g_strict_with_ctx[k].append(ctx)
-
         m_t1c = _multiset_intersection_size(c_p_t1c, c_g_t1c)
         matched_t1c += m_t1c
         gt_measure_matched_notes[g_idx] = m_t1c
 
         # Separate enharmonic spelling mismatches from polyphony/voice routing mismatches
-        c_p_spell: Counter[Hashable] = Counter(
-            (n.midi, n.onset, n.duration, n.grace, n.tuplet, n.step, n.alter, n.octave)
-            for n in mp.notes
-        )
-        c_g_spell: Counter[Hashable] = Counter(
-            (n.midi, n.onset, n.duration, n.grace, n.tuplet, n.step, n.alter, n.octave)
-            for n in mg.notes
-        )
         m_spell = _multiset_intersection_size(c_p_spell, c_g_spell)
         spell_err = max(0, m_t1b - m_spell)
         poly_err = max(0, m_spell - m_t1c)
-        if gt_eff.total_notes == 0 and len(mp.notes) > 0:
-            err_halluc += float(len(mp.notes))
+        if gt_total_notes == 0 and len(mp_notes) > 0:
+            err_halluc += float(len(mp_notes))
         else:
-            err_pitch += max(0, (len(mp.notes) - m_t1a) + (len(mg.notes) - m_t1a)) + spell_err
+            err_pitch += max(0, (len(mp_notes) - m_t1a) + (len(mg_notes) - m_t1a)) + spell_err
         err_rhythm += max(0, m_t1a - m_t1b)
         err_poly += poly_err
 
         # Active Context State Accuracy (A_state) at every matched strict note onset
-        for k, cnt in (c_p_t1c & c_g_t1c).items():
-            p_ctxs = p_strict_with_ctx[k]
-            g_ctxs = g_strict_with_ctx[k]
-            for idx_c in range(cnt):
-                ctx_total += 1
-                if p_ctxs[idx_c] == g_ctxs[idx_c]:
-                    ctx_matched += 1
+        if m_t1c > 0:
+            for k, p_cnt in c_p_t1c.items():
+                g_cnt = c_g_t1c.get(k)
+                if g_cnt:
+                    cnt = p_cnt if p_cnt < g_cnt else g_cnt
+                    p_ctxs = p_strict_with_ctx[k]
+                    g_ctxs = g_strict_with_ctx[k]
+                    ctx_total += cnt
+                    for idx_c in range(cnt):
+                        if p_ctxs[idx_c] == g_ctxs[idx_c]:
+                            ctx_matched += 1
 
         # Rest matching (Bucket A: full-measure rest canonicalized to equal-duration rest)
-        c_p_rest: Counter[Hashable] = Counter(
-            (r.staff, voice_map_by_staff.get(r.staff, {}).get(r.voice, r.voice), r.onset, r.duration)
-            for r in mp.rests
-        )
-        c_g_rest: Counter[Hashable] = Counter(
-            (r.staff, r.voice, r.onset, r.duration) for r in mg.rests
-        )
-        m_rest = _multiset_intersection_size(c_p_rest, c_g_rest)
+        if mp_rests and mg_rests:
+            c_p_rest: dict[Hashable, int] = {}
+            for r in mp_rests:
+                rk = (r.staff, voice_map_by_staff.get(r.staff, {}).get(r.voice, r.voice), r.onset.numerator, r.onset.denominator, r.duration.numerator, r.duration.denominator)
+                c_p_rest[rk] = c_p_rest.get(rk, 0) + 1
+            c_g_rest: dict[Hashable, int] = {}
+            for r in mg_rests:
+                rk = (r.staff, r.voice, r.onset.numerator, r.onset.denominator, r.duration.numerator, r.duration.denominator)
+                c_g_rest[rk] = c_g_rest.get(rk, 0) + 1
+            m_rest = _multiset_intersection_size(c_p_rest, c_g_rest)
+        else:
+            m_rest = 0
         matched_rests += m_rest
-        err_rhythm += max(0, (len(mp.rests) - m_rest) + (len(mg.rests) - m_rest))
+        err_rhythm += max(0, (len(mp_rests) - m_rest) + (len(mg_rests) - m_rest))
 
         # Measure-Exact Rate (MER) & Aligned-GT-aware BSVR
         v_m, t_m = _measure_bsvr_counts(
@@ -2625,193 +3181,294 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         m_bsvr = (v_m / t_m) if t_m > 0 else 1.0
         if (
             bar_ok
-            and m_t1c == len(mp.notes) == len(mg.notes)
-            and m_rest == len(mp.rests) == len(mg.rests)
+            and m_t1c == len(mp_notes) == len(mg_notes)
+            and m_rest == len(mp_rests) == len(mg_rests)
             and m_bsvr == 1.0
         ):
             exact_measures += 1
 
         # Expressive layers
         # 1. Mid-piece context changes
-        c_p_ctx: Counter[Hashable] = Counter(mp.context_changes)
-        c_g_ctx: Counter[Hashable] = Counter(mg.context_changes)
-        expr_counts["ctx"][0] += _multiset_intersection_size(c_p_ctx, c_g_ctx)
-        expr_counts["ctx"][1] += sum(c_p_ctx.values())
-        expr_counts["ctx"][2] += sum(c_g_ctx.values())
+        if mp.context_changes or mg.context_changes:
+            if mp.context_changes and mg.context_changes:
+                c_p_ctx: dict[Hashable, int] = {}
+                for cc in mp.context_changes:
+                    c_p_ctx[cc] = c_p_ctx.get(cc, 0) + 1
+                c_g_ctx: dict[Hashable, int] = {}
+                for cc in mg.context_changes:
+                    c_g_ctx[cc] = c_g_ctx.get(cc, 0) + 1
+                expr_counts["ctx"][0] += _multiset_intersection_size(c_p_ctx, c_g_ctx)
+            expr_counts["ctx"][1] += len(mp.context_changes)
+            expr_counts["ctx"][2] += len(mg.context_changes)
 
         # 2. Articulations & ornaments (Bucket-A chord-member invariant: keyed on staff, mapped voice, onset, artic)
-        c_p_art: Counter[Hashable] = Counter(
-            (n.staff, voice_map_by_staff.get(n.staff, {}).get(n.voice, n.voice), n.onset, a)
-            for n in mp.notes
-            for a in n.articulations
-        )
-        for r in mp.rests:
-            mv = voice_map_by_staff.get(r.staff, {}).get(r.voice, r.voice)
-            for a in r.articulations:
-                c_p_art[(r.staff, mv, r.onset, a)] += 1
-        c_g_art: Counter[Hashable] = Counter(
-            (n.staff, n.voice, n.onset, a) for n in mg.notes for a in n.articulations
-        )
-        for r in mg.rests:
-            for a in r.articulations:
-                c_g_art[(r.staff, r.voice, r.onset, a)] += 1
-        expr_counts["art"][0] += _multiset_intersection_size(c_p_art, c_g_art)
-        expr_counts["art"][1] += sum(c_p_art.values())
-        expr_counts["art"][2] += sum(c_g_art.values())
+        c_p_art: dict[Hashable, int] = {}
+        n_p_art = 0
+        for n in mp_notes:
+            if n.articulations:
+                mv = voice_map_by_staff.get(n.staff, {}).get(n.voice, n.voice)
+                on_n = n.onset.numerator
+                on_d = n.onset.denominator
+                for a in n.articulations:
+                    ak = (n.staff, mv, on_n, on_d, a)
+                    c_p_art[ak] = c_p_art.get(ak, 0) + 1
+                    n_p_art += 1
+        for r in mp_rests:
+            if r.articulations:
+                mv = voice_map_by_staff.get(r.staff, {}).get(r.voice, r.voice)
+                on_n = r.onset.numerator
+                on_d = r.onset.denominator
+                for a in r.articulations:
+                    ak = (r.staff, mv, on_n, on_d, a)
+                    c_p_art[ak] = c_p_art.get(ak, 0) + 1
+                    n_p_art += 1
+        c_g_art: dict[Hashable, int] = {}
+        n_g_art = 0
+        for n in mg_notes:
+            if n.articulations:
+                on_n = n.onset.numerator
+                on_d = n.onset.denominator
+                for a in n.articulations:
+                    ak = (n.staff, n.voice, on_n, on_d, a)
+                    c_g_art[ak] = c_g_art.get(ak, 0) + 1
+                    n_g_art += 1
+        for r in mg_rests:
+            if r.articulations:
+                on_n = r.onset.numerator
+                on_d = r.onset.denominator
+                for a in r.articulations:
+                    ak = (r.staff, r.voice, on_n, on_d, a)
+                    c_g_art[ak] = c_g_art.get(ak, 0) + 1
+                    n_g_art += 1
+        m_art = _multiset_intersection_size(c_p_art, c_g_art) if (n_p_art and n_g_art) else 0
+        expr_counts["art"][0] += m_art
+        expr_counts["art"][1] += n_p_art
+        expr_counts["art"][2] += n_g_art
 
         # 3. Dynamics & hairpins
-        c_p_dyn: Counter[Hashable] = Counter(
-            (d.kind, d.value, d.staff, d.onset)
-            for d in mp.directions
-            if d.kind in ("dynamic", "wedge")
-        )
-        c_g_dyn: Counter[Hashable] = Counter(
-            (d.kind, d.value, d.staff, d.onset)
-            for d in mg.directions
-            if d.kind in ("dynamic", "wedge")
-        )
-        expr_counts["dyn"][0] += _multiset_intersection_size(c_p_dyn, c_g_dyn)
-        expr_counts["dyn"][1] += sum(c_p_dyn.values())
-        expr_counts["dyn"][2] += sum(c_g_dyn.values())
+        c_p_dyn: dict[Hashable, int] = {}
+        n_p_dyn = 0
+        for d in mp.directions:
+            if d.kind == "dynamic" or d.kind == "wedge":
+                dk = (d.kind, d.value, d.staff, d.onset.numerator, d.onset.denominator)
+                c_p_dyn[dk] = c_p_dyn.get(dk, 0) + 1
+                n_p_dyn += 1
+        c_g_dyn: dict[Hashable, int] = {}
+        n_g_dyn = 0
+        for d in mg.directions:
+            if d.kind == "dynamic" or d.kind == "wedge":
+                dk = (d.kind, d.value, d.staff, d.onset.numerator, d.onset.denominator)
+                c_g_dyn[dk] = c_g_dyn.get(dk, 0) + 1
+                n_g_dyn += 1
+        m_dyn = _multiset_intersection_size(c_p_dyn, c_g_dyn) if (n_p_dyn and n_g_dyn) else 0
+        expr_counts["dyn"][0] += m_dyn
+        expr_counts["dyn"][1] += n_p_dyn
+        expr_counts["dyn"][2] += n_g_dyn
 
         # 4. Ties & slurs
-        c_p_ts: Counter[Hashable] = Counter()
-        for n in mp.notes:
+        c_p_ts: dict[Hashable, int] = {}
+        n_p_ts = 0
+        for n in mp_notes:
             if n.tie_start:
-                c_p_ts[("tie", n.staff, n.onset, n.midi)] += 1
+                tk = ("tie", n.staff, n.onset.numerator, n.onset.denominator, n.midi)
+                c_p_ts[tk] = c_p_ts.get(tk, 0) + 1
+                n_p_ts += 1
             if n.slur_starts > 0:
-                c_p_ts[("slur", n.staff, n.onset)] += n.slur_starts
-        c_g_ts: Counter[Hashable] = Counter()
-        for n in mg.notes:
+                sk = ("slur", n.staff, n.onset.numerator, n.onset.denominator)
+                c_p_ts[sk] = c_p_ts.get(sk, 0) + n.slur_starts
+                n_p_ts += n.slur_starts
+        c_g_ts: dict[Hashable, int] = {}
+        n_g_ts = 0
+        for n in mg_notes:
             if n.tie_start:
-                c_g_ts[("tie", n.staff, n.onset, n.midi)] += 1
+                tk = ("tie", n.staff, n.onset.numerator, n.onset.denominator, n.midi)
+                c_g_ts[tk] = c_g_ts.get(tk, 0) + 1
+                n_g_ts += 1
             if n.slur_starts > 0:
-                c_g_ts[("slur", n.staff, n.onset)] += n.slur_starts
-        expr_counts["tie_slur"][0] += _multiset_intersection_size(c_p_ts, c_g_ts)
-        expr_counts["tie_slur"][1] += sum(c_p_ts.values())
-        expr_counts["tie_slur"][2] += sum(c_g_ts.values())
+                sk = ("slur", n.staff, n.onset.numerator, n.onset.denominator)
+                c_g_ts[sk] = c_g_ts.get(sk, 0) + n.slur_starts
+                n_g_ts += n.slur_starts
+        m_ts = _multiset_intersection_size(c_p_ts, c_g_ts) if (n_p_ts and n_g_ts) else 0
+        expr_counts["tie_slur"][0] += m_ts
+        expr_counts["tie_slur"][1] += n_p_ts
+        expr_counts["tie_slur"][2] += n_g_ts
 
         # 5. Textual & symbolic layers (lyrics, harmony, tempo, rehearsal, words)
-        # Metronome/tempo marks are measure-level annotations; ignore sub-measure
-        # visual <offset> / spacer-rest shifts (e.g. Finale/music21 <offset sound="yes">
-        # nudges) so beat-0 predictions match cleanly without affecting dynamics/words.
-        c_p_txt: Counter[Hashable] = Counter(
-            ("lyr", n.staff, n.onset, syl) for n in mp.notes for syl in n.lyrics
-        )
+        c_p_txt: dict[Hashable, int] = {}
+        n_p_txt = 0
+        for n in mp_notes:
+            if n.lyrics:
+                on_n = n.onset.numerator
+                on_d = n.onset.denominator
+                for syl in n.lyrics:
+                    lk = ("lyr", n.staff, on_n, on_d, syl)
+                    c_p_txt[lk] = c_p_txt.get(lk, 0) + 1
+                    n_p_txt += 1
         for d in mp.directions:
             if d.kind == "tempo":
-                c_p_txt[(d.kind, d.staff, d.value)] += 1
+                lk = (d.kind, d.staff, d.value)
+                c_p_txt[lk] = c_p_txt.get(lk, 0) + 1
+                n_p_txt += 1
             elif d.kind in ("harmony", "rehearsal", "words"):
-                c_p_txt[(d.kind, d.staff, d.onset, d.value)] += 1
-        c_g_txt: Counter[Hashable] = Counter(
-            ("lyr", n.staff, n.onset, syl) for n in mg.notes for syl in n.lyrics
-        )
+                lk = (d.kind, d.staff, d.onset.numerator, d.onset.denominator, d.value)
+                c_p_txt[lk] = c_p_txt.get(lk, 0) + 1
+                n_p_txt += 1
+        c_g_txt: dict[Hashable, int] = {}
+        n_g_txt = 0
+        for n in mg_notes:
+            if n.lyrics:
+                on_n = n.onset.numerator
+                on_d = n.onset.denominator
+                for syl in n.lyrics:
+                    lk = ("lyr", n.staff, on_n, on_d, syl)
+                    c_g_txt[lk] = c_g_txt.get(lk, 0) + 1
+                    n_g_txt += 1
         for d in mg.directions:
             if d.kind == "tempo":
-                c_g_txt[(d.kind, d.staff, d.value)] += 1
+                lk = (d.kind, d.staff, d.value)
+                c_g_txt[lk] = c_g_txt.get(lk, 0) + 1
+                n_g_txt += 1
             elif d.kind in ("harmony", "rehearsal", "words"):
-                c_g_txt[(d.kind, d.staff, d.onset, d.value)] += 1
-        expr_counts["text"][0] += _multiset_intersection_size(c_p_txt, c_g_txt)
-        expr_counts["text"][1] += sum(c_p_txt.values())
-        expr_counts["text"][2] += sum(c_g_txt.values())
+                lk = (d.kind, d.staff, d.onset.numerator, d.onset.denominator, d.value)
+                c_g_txt[lk] = c_g_txt.get(lk, 0) + 1
+                n_g_txt += 1
+        if n_p_txt and n_g_txt:
+            expr_counts["text"][0] += _multiset_intersection_size(c_p_txt, c_g_txt)
+        expr_counts["text"][1] += n_p_txt
+        expr_counts["text"][2] += n_g_txt
 
         # NorthStar v0.3 extended sub-metrics (additive; v0.2 headline metrics untouched)
-        c_p_fb: Counter[Hashable] = Counter(
-            (fb.staff, fb.onset, fb.figures) for fb in mp.figured_bass
-        )
-        c_g_fb: Counter[Hashable] = Counter(
-            (fb.staff, fb.onset, fb.figures) for fb in mg.figured_bass
-        )
-        v03_counts["fb"][0] += _multiset_intersection_size(c_p_fb, c_g_fb)
-        v03_counts["fb"][1] += sum(c_p_fb.values())
-        v03_counts["fb"][2] += sum(c_g_fb.values())
+        if mp.figured_bass or mg.figured_bass:
+            if mp.figured_bass and mg.figured_bass:
+                c_p_fb: dict[Hashable, int] = {}
+                for fb in mp.figured_bass:
+                    fk = (fb.staff, fb.onset.numerator, fb.onset.denominator, fb.figures)
+                    c_p_fb[fk] = c_p_fb.get(fk, 0) + 1
+                c_g_fb: dict[Hashable, int] = {}
+                for fb in mg.figured_bass:
+                    fk = (fb.staff, fb.onset.numerator, fb.onset.denominator, fb.figures)
+                    c_g_fb[fk] = c_g_fb.get(fk, 0) + 1
+                v03_counts["fb"][0] += _multiset_intersection_size(c_p_fb, c_g_fb)
+            v03_counts["fb"][1] += len(mp.figured_bass)
+            v03_counts["fb"][2] += len(mg.figured_bass)
 
-        c_p_ped: Counter[Hashable] = Counter(
-            (p.staff, p.onset, p.pedal_type) for p in mp.pedals
-        )
-        c_g_ped: Counter[Hashable] = Counter(
-            (p.staff, p.onset, p.pedal_type) for p in mg.pedals
-        )
-        v03_counts["pedal"][0] += _multiset_intersection_size(c_p_ped, c_g_ped)
-        v03_counts["pedal"][1] += sum(c_p_ped.values())
-        v03_counts["pedal"][2] += sum(c_g_ped.values())
+        if mp.pedals or mg.pedals:
+            if mp.pedals and mg.pedals:
+                c_p_ped: dict[Hashable, int] = {}
+                for p in mp.pedals:
+                    pk = (p.staff, p.onset.numerator, p.onset.denominator, p.pedal_type)
+                    c_p_ped[pk] = c_p_ped.get(pk, 0) + 1
+                c_g_ped: dict[Hashable, int] = {}
+                for p in mg.pedals:
+                    pk = (p.staff, p.onset.numerator, p.onset.denominator, p.pedal_type)
+                    c_g_ped[pk] = c_g_ped.get(pk, 0) + 1
+                v03_counts["pedal"][0] += _multiset_intersection_size(c_p_ped, c_g_ped)
+            v03_counts["pedal"][1] += len(mp.pedals)
+            v03_counts["pedal"][2] += len(mg.pedals)
 
-        c_p_mrep: Counter[Hashable] = Counter(
-            (mr.staff, mr.onset, mr.repeat_type, mr.num_measures) for mr in mp.measure_repeats
-        )
-        c_g_mrep: Counter[Hashable] = Counter(
-            (mr.staff, mr.onset, mr.repeat_type, mr.num_measures) for mr in mg.measure_repeats
-        )
-        v03_counts["mrep"][0] += _multiset_intersection_size(c_p_mrep, c_g_mrep)
-        v03_counts["mrep"][1] += sum(c_p_mrep.values())
-        v03_counts["mrep"][2] += sum(c_g_mrep.values())
+        if mp.measure_repeats or mg.measure_repeats:
+            if mp.measure_repeats and mg.measure_repeats:
+                c_p_mrep: dict[Hashable, int] = {}
+                for mr in mp.measure_repeats:
+                    mk = (mr.staff, mr.onset.numerator, mr.onset.denominator, mr.repeat_type, mr.num_measures)
+                    c_p_mrep[mk] = c_p_mrep.get(mk, 0) + 1
+                c_g_mrep: dict[Hashable, int] = {}
+                for mr in mg.measure_repeats:
+                    mk = (mr.staff, mr.onset.numerator, mr.onset.denominator, mr.repeat_type, mr.num_measures)
+                    c_g_mrep[mk] = c_g_mrep.get(mk, 0) + 1
+                v03_counts["mrep"][0] += _multiset_intersection_size(c_p_mrep, c_g_mrep)
+            v03_counts["mrep"][1] += len(mp.measure_repeats)
+            v03_counts["mrep"][2] += len(mg.measure_repeats)
 
-        c_p_sl: Counter[Hashable] = Counter(
-            (sl.staff, sl.onset, sl.slash_type, sl.use_stems) for sl in mp.slashes
-        )
-        c_g_sl: Counter[Hashable] = Counter(
-            (sl.staff, sl.onset, sl.slash_type, sl.use_stems) for sl in mg.slashes
-        )
-        v03_counts["slash"][0] += _multiset_intersection_size(c_p_sl, c_g_sl)
-        v03_counts["slash"][1] += sum(c_p_sl.values())
-        v03_counts["slash"][2] += sum(c_g_sl.values())
+        if mp.slashes or mg.slashes:
+            if mp.slashes and mg.slashes:
+                c_p_sl: dict[Hashable, int] = {}
+                for sl in mp.slashes:
+                    sk = (sl.staff, sl.onset.numerator, sl.onset.denominator, sl.slash_type, sl.use_stems)
+                    c_p_sl[sk] = c_p_sl.get(sk, 0) + 1
+                c_g_sl: dict[Hashable, int] = {}
+                for sl in mg.slashes:
+                    sk = (sl.staff, sl.onset.numerator, sl.onset.denominator, sl.slash_type, sl.use_stems)
+                    c_g_sl[sk] = c_g_sl.get(sk, 0) + 1
+                v03_counts["slash"][0] += _multiset_intersection_size(c_p_sl, c_g_sl)
+            v03_counts["slash"][1] += len(mp.slashes)
+            v03_counts["slash"][2] += len(mg.slashes)
 
-        c_p_trem: Counter[Hashable] = Counter(
-            (n.staff, voice_map_by_staff.get(n.staff, {}).get(n.voice, n.voice), n.onset, n.tremolo)
-            for n in mp.notes
-            if n.tremolo is not None
-        )
-        c_g_trem: Counter[Hashable] = Counter(
-            (n.staff, n.voice, n.onset, n.tremolo)
-            for n in mg.notes
-            if n.tremolo is not None
-        )
-        v03_counts["trem"][0] += _multiset_intersection_size(c_p_trem, c_g_trem)
-        v03_counts["trem"][1] += sum(c_p_trem.values())
-        v03_counts["trem"][2] += sum(c_g_trem.values())
+        c_p_trem: dict[Hashable, int] = {}
+        n_p_trem = 0
+        c_p_nh: dict[Hashable, int] = {}
+        n_p_nh = 0
+        for n in mp_notes:
+            if n.tremolo is not None:
+                mv = voice_map_by_staff.get(n.staff, {}).get(n.voice, n.voice)
+                tk = (n.staff, mv, n.onset.numerator, n.onset.denominator, n.tremolo)
+                c_p_trem[tk] = c_p_trem.get(tk, 0) + 1
+                n_p_trem += 1
+            if n.notehead is not None:
+                mv = voice_map_by_staff.get(n.staff, {}).get(n.voice, n.voice)
+                nk = (n.staff, mv, n.onset.numerator, n.onset.denominator, n.midi, n.notehead)
+                c_p_nh[nk] = c_p_nh.get(nk, 0) + 1
+                n_p_nh += 1
+        c_g_trem: dict[Hashable, int] = {}
+        n_g_trem = 0
+        c_g_nh: dict[Hashable, int] = {}
+        n_g_nh = 0
+        for n in mg_notes:
+            if n.tremolo is not None:
+                tk = (n.staff, n.voice, n.onset.numerator, n.onset.denominator, n.tremolo)
+                c_g_trem[tk] = c_g_trem.get(tk, 0) + 1
+                n_g_trem += 1
+            if n.notehead is not None:
+                nk = (n.staff, n.voice, n.onset.numerator, n.onset.denominator, n.midi, n.notehead)
+                c_g_nh[nk] = c_g_nh.get(nk, 0) + 1
+                n_g_nh += 1
+        if n_p_trem and n_g_trem:
+            v03_counts["trem"][0] += _multiset_intersection_size(c_p_trem, c_g_trem)
+        v03_counts["trem"][1] += n_p_trem
+        v03_counts["trem"][2] += n_g_trem
+        if n_p_nh and n_g_nh:
+            v03_counts["nh"][0] += _multiset_intersection_size(c_p_nh, c_g_nh)
+        v03_counts["nh"][1] += n_p_nh
+        v03_counts["nh"][2] += n_g_nh
 
-        c_p_nh: Counter[Hashable] = Counter(
-            (n.staff, voice_map_by_staff.get(n.staff, {}).get(n.voice, n.voice), n.onset, n.midi, n.notehead)
-            for n in mp.notes
-            if n.notehead is not None
-        )
-        c_g_nh: Counter[Hashable] = Counter(
-            (n.staff, n.voice, n.onset, n.midi, n.notehead)
-            for n in mg.notes
-            if n.notehead is not None
-        )
-        v03_counts["nh"][0] += _multiset_intersection_size(c_p_nh, c_g_nh)
-        v03_counts["nh"][1] += sum(c_p_nh.values())
-        v03_counts["nh"][2] += sum(c_g_nh.values())
-
-        c_p_tr: Counter[Hashable] = Counter()
         p_tr = _measure_transpose(mp)
-        if not p_tr.is_concert:
-            c_p_tr[("active", p_tr)] += 1
-        for t_s, t_on, t_sp in mp.transpose_changes:
-            if t_on > 0:
-                c_p_tr[("chg", t_s, t_on, t_sp)] += 1
-        c_g_tr: Counter[Hashable] = Counter()
         g_tr = _measure_transpose(mg)
-        if not g_tr.is_concert:
-            c_g_tr[("active", g_tr)] += 1
-        for t_s, t_on, t_sp in mg.transpose_changes:
-            if t_on > 0:
-                c_g_tr[("chg", t_s, t_on, t_sp)] += 1
-        v03_counts["tr"][0] += _multiset_intersection_size(c_p_tr, c_g_tr)
-        v03_counts["tr"][1] += sum(c_p_tr.values())
-        v03_counts["tr"][2] += sum(c_g_tr.values())
+        if (not p_tr.is_concert) or (not g_tr.is_concert) or mp.transpose_changes or mg.transpose_changes:
+            c_p_tr: dict[Hashable, int] = {}
+            n_p_tr = 0
+            if not p_tr.is_concert:
+                c_p_tr[("active", p_tr)] = 1
+                n_p_tr += 1
+            for t_s, t_on, t_sp in mp.transpose_changes:
+                if t_on > 0:
+                    tk = ("chg", t_s, t_on.numerator, t_on.denominator, t_sp)
+                    c_p_tr[tk] = c_p_tr.get(tk, 0) + 1
+                    n_p_tr += 1
+            c_g_tr: dict[Hashable, int] = {}
+            n_g_tr = 0
+            if not g_tr.is_concert:
+                c_g_tr[("active", g_tr)] = 1
+                n_g_tr += 1
+            for t_s, t_on, t_sp in mg.transpose_changes:
+                if t_on > 0:
+                    tk = ("chg", t_s, t_on.numerator, t_on.denominator, t_sp)
+                    c_g_tr[tk] = c_g_tr.get(tk, 0) + 1
+                    n_g_tr += 1
+            if n_p_tr and n_g_tr:
+                v03_counts["tr"][0] += _multiset_intersection_size(c_p_tr, c_g_tr)
+            v03_counts["tr"][1] += n_p_tr
+            v03_counts["tr"][2] += n_g_tr
 
         # Per-measure edit cost (NEU) capped by Rational Musician Re-Entry Cap
         respell_edits = max(0, m_t1b - m_t1c)
         dur_edits = max(0, m_t1a - m_t1b)
-        ins_del_notes = (len(mp.notes) - m_t1a) + (len(mg.notes) - m_t1a)
-        ins_del_rests = (len(mp.rests) - m_rest) + (len(mg.rests) - m_rest)
+        ins_del_notes = (len(mp_notes) - m_t1a) + (len(mg_notes) - m_t1a)
+        ins_del_rests = (len(mp_rests) - m_rest) + (len(mg_rests) - m_rest)
         bar_edits = 0.0 if bar_ok else 5.0
         expr_err = (
-            (sum(c_p_art.values()) + sum(c_g_art.values()) - 2 * _multiset_intersection_size(c_p_art, c_g_art))
-            + (sum(c_p_dyn.values()) + sum(c_g_dyn.values()) - 2 * _multiset_intersection_size(c_p_dyn, c_g_dyn))
-            + (sum(c_p_ts.values()) + sum(c_g_ts.values()) - 2 * _multiset_intersection_size(c_p_ts, c_g_ts))
+            (n_p_art + n_g_art - 2 * m_art)
+            + (n_p_dyn + n_g_dyn - 2 * m_dyn)
+            + (n_p_ts + n_g_ts - 2 * m_ts)
         )
         raw_edit_cost = (
             1.0 * respell_edits
@@ -2824,7 +3481,7 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         total_wfpp += compute_effective_measure_cost(raw_edit_cost, m_tc)
 
     n_pred = pred_eff.total_notes
-    n_gt = gt_eff.total_notes
+    n_gt = gt_total_notes
     m_pred = pred_eff.total_measures
     m_gt = gt_eff.total_measures
 
@@ -2948,10 +3605,12 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             if p_note_end <= g_act:
                 forced_pred_lens[(mp.part_id, mp.index)] = g_act
 
-    play_pred = _extract_sounding_events(pred, forced_measure_lens=forced_pred_lens or None)
-    play_gt = _extract_sounding_events(gt_eff)
+    play_pred, n_play_pred = _extract_sounding_event_counts(
+        pred, forced_measure_lens=forced_pred_lens or None
+    )
+    play_gt, n_play_gt = _extract_sounding_event_counts(gt_eff)
     play_matched = _multiset_intersection_size(play_pred, play_gt)
-    s_play = _f1_from_counts(play_matched, sum(play_pred.values()), sum(play_gt.values()))
+    s_play = _f1_from_counts(play_matched, n_play_pred, n_play_gt)
 
     # Dropped visual system count (aggregated across all parts/staves by within-part measure index)
     k_dropped = 0
@@ -3073,15 +3732,16 @@ def score_musicxml_pair(
     source_type: str | None = None,
     visual_severity: str | None = None,
     is_negative_control: bool = False,
+    gt_score: CERScore | None = None,
 ) -> PageMetrics:
     """End-to-end MusicXML pair scorer producing a PageMetrics for build_report()."""
-    raw_gt = parse_musicxml(gt_xml)
-    gt_score = _prune_empty_gt_parts(raw_gt)
-    gt_tc = sum(_measure_transcribe_cost(m) for m in gt_score.measures)
+    raw_gt = gt_score if gt_score is not None else parse_musicxml(gt_xml)
 
     try:
         pred_score = parse_musicxml(pred_xml)
     except (ET.ParseError, ValueError, TypeError, ArithmeticError):
+        pruned_gt = _prune_empty_gt_parts(raw_gt)
+        gt_tc = sum(_measure_transcribe_cost(m) for m in pruned_gt.measures)
         unparseable_buckets = {
             k: (100.0 if k == "hallucination_truncation_pct" else 0.0)
             for k in ERROR_BUCKET_KEYS
@@ -3093,7 +3753,7 @@ def score_musicxml_pair(
                 for d in m.directions
                 if d.kind in ("harmony", "tempo", "rehearsal", "words")
             )
-            for m in gt_score.measures
+            for m in pruned_gt.measures
         )
         return PageMetrics(
             page_id=page_id,
@@ -3107,12 +3767,12 @@ def score_musicxml_pair(
             wfpp=max(1.2 * gt_tc, 1.5 if gt_tc == 0.0 else 0.0),
             transcribe_cost=gt_tc,
             parseable=False,
-            n_gt=gt_score.total_notes,
+            n_gt=pruned_gt.total_notes,
             n_pred=0,
             k_dropped_systems=0,
             has_repetition_loop=False,
             bsvr=0.0,
-            m_gt=gt_score.total_measures,
+            m_gt=pruned_gt.total_measures,
             m_pred=0,
             paired_anchor_id=paired_anchor_id,
             engraver=engraver,

@@ -78,6 +78,65 @@
       "uniqueItems": true,
       "description": "Optional list of canonical phenomena_tags tracked in this split."
     },
+    "engraving_style_vocabulary": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true,
+      "description": "Optional list of canonical engraving-layer style_tags tracked in this split."
+    },
+    "capture_artifact_vocabulary": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true,
+      "description": "Optional list of canonical physical/capture degradation tags tracked in this split."
+    },
+    "variance_coverage": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "Optional split-level summary of engraving, font, resolution, era, clean-vs-degraded parity, and anti-collapse diversity metrics.",
+      "properties": {
+        "engraver_backends": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "music_font_families": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "dpi_buckets": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["dpi_115_145", "dpi_150_185", "dpi_190_240", "dpi_250_300", "dpi_gt_300"]
+          },
+          "uniqueItems": true
+        },
+        "era_distribution": {
+          "type": "object",
+          "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 }
+        },
+        "clean_vs_degraded_ratio": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "clean_share": { "type": "number", "minimum": 0, "maximum": 1 },
+            "degraded_share": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
+        },
+        "anti_collapse_metrics": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "feature_variance_ratio": { "type": "number", "minimum": 0 },
+            "within_page_std_ratio": { "type": "number", "minimum": 0 },
+            "max_single_engraver_share": { "type": "number", "minimum": 0, "maximum": 1 },
+            "max_single_music_font_share": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
+        }
+      }
+    },
     "pages": {
       "type": "array",
       "description": "Ordered list of per-page metadata records.",

@@ -20,6 +20,7 @@ from omr_northstar.pilot import (
     resolve_gt_path,
     run_degraded_baseline,
     run_oracle_baseline,
+    run_visual_stress_pilot_probe,
 )
 from omr_northstar.scoring import DOMAINS, TIERS
 from omr_northstar.validate import validate_manifest, validate_report
@@ -254,6 +255,20 @@ class TestPilotBaselines(unittest.TestCase):
         self.assertLess(deltas["delta_handwriting"], 0.0)
         self.assertIsNotNone(deltas["delta_engraver"])
         self.assertGreater(deltas["delta_engraver"], 0.0)
+
+    def test_visual_stress_pilot_probe_stage_separation_and_determinism(self) -> None:
+        probe1 = run_visual_stress_pilot_probe(PILOT_DIR, seed=42)
+        probe2 = run_visual_stress_pilot_probe(PILOT_DIR, seed=42)
+        self.assertEqual(probe1, probe2)
+        self.assertEqual(probe1["total_probes"], 12 * len(probe1["presets"]))
+        self.assertGreater(probe1["stage_counts"]["capture"], 0)
+        self.assertGreater(probe1["stage_counts"]["engraving_ink"], 0)
+        self.assertGreater(probe1["double_aging_guarded_count"], 0)
+
+        for entry in probe1["entries"]:
+            self.assertIn(entry["perturbation_stage"], ("capture", "engraving_ink"))
+            if entry["domain"] in ("ALS", "HWM") and entry["preset_name"] == "sheet_music_handheld":
+                self.assertTrue(entry["double_aging_guarded"])
 
 
 if __name__ == "__main__":

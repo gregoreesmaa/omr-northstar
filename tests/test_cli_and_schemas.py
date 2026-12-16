@@ -216,6 +216,151 @@ class TestSchemas(unittest.TestCase):
             )
         )
 
+    def _build_manifest_validator(self) -> Any:
+        try:
+            import jsonschema
+            from referencing import Registry, Resource
+        except ImportError:
+            return None
+        schema_dir = REPO_ROOT / "schemas"
+        page_schema = json.loads((schema_dir / "page_metadata.schema.json").read_text(encoding="utf-8"))
+        manifest_schema = json.loads((schema_dir / "manifest.schema.json").read_text(encoding="utf-8"))
+        registry = Registry().with_resources(
+            [
+                (page_schema["$id"], Resource.from_contents(page_schema)),
+                ("page_metadata.schema.json", Resource.from_contents(page_schema)),
+                (manifest_schema["$id"], Resource.from_contents(manifest_schema)),
+            ]
+        )
+        return jsonschema.Draft202012Validator(manifest_schema, registry=registry)
+
+    def test_v03_backward_compatibility_without_variance_extensions(self) -> None:
+        """Existing v0.3 manifests and page records omitting new optional fields stay 100% valid."""
+        v03_page = _make_page_record(
+            page_id="ns-v03-0001",
+            work_id="work-v03-0001",
+            domain="CDR",
+            engraver="MuseScore 4 (Leland)",
+            era="19c",
+            capture_artifacts=["fold_crease"],
+        )
+        v03_manifest = _make_manifest([v03_page])
+        self.assertEqual(validate_manifest(v03_manifest), [])
+
+        validator = self._build_manifest_validator()
+        if validator is not None:
+            errors = list(validator.iter_errors(v03_manifest))
+            self.assertEqual(errors, [], [e.message for e in errors])
+
+            pilot_path = REPO_ROOT / "pilot_dev_v0_1" / "manifest.json"
+            if pilot_path.exists():
+                pilot = json.loads(pilot_path.read_text(encoding="utf-8"))
+                pilot_errors = list(validator.iter_errors(pilot))
+                self.assertEqual(pilot_errors, [], [e.message for e in pilot_errors])
+
+    def test_new_optional_variance_fields_validate_cleanly(self) -> None:
+        """New optional engraving, writing_medium, capture_degradation, and manifest variance fields pass."""
+        cdr_page = _make_page_record(
+            page_id="ns-var-cdr-0001",
+            work_id="work-var-0001",
+            domain="CDR",
+            era="20c_21c",
+            era_sub_bucket="contemporary_1960_2026",
+            dpi_bucket="dpi_190_240",
+            staff_space_px={"median": 11.2, "min": 9.8, "max": 12.0, "at_1024_px": 7.4},
+            engraving_variance={
+                "engraver_backend": "lilypond",
+                "music_font_family": "Emmentaler",
+                "text_font_family": "EB Garamond",
+                "print_technology": "digital_vector",
+                "tuplet_style": "curved_arc",
+                "beam_stem_style": "french_beaming",
+                "barline_bracket_style": "winged_repeat",
+                "multirest_style": "h_bar_with_range",
+                "clef_key_variant": "double_g_8vb",
+                "rastral_size_pt": 18.0,
+                "spacing_regime": "non_uniform_bar_width",
+                "style_tags": ["erase_bg_whiteout", "gesperrt_directives", "sub_beam_thinning"],
+            },
+            capture_degradation={
+                "capture_profile": "clean_digital",
+                "binding_mode": "flat_sheet",
+                "jpeg_quality_band": "lossless",
+                "physical_aging_tags": [],
+                "optics_lighting_tags": [],
+                "polarity": "positive_dark_on_light",
+            },
+            provenance={
+                "source_type": "born_digital_engraving",
+                "engraver_or_publisher": "LilyPond 2.24",
+                "engraver_backend": "lilypond",
+                "music_font": "Emmentaler",
+                "gt_verification": "born_digital_canonical",
+            },
+        )
+        hwm_page = _make_page_record(
+            page_id="ns-var-hwm-0002",
+            work_id="work-var-0002",
+            domain="HWM",
+            era="20c_21c",
+            era_sub_bucket="contemporary_1960_2026",
+            dpi_bucket="dpi_150_185",
+            writing_medium={
+                "implement": "graphite_pencil",
+                "nib_profile": "medium",
+                "ink_bleed_or_fade": "light",
+                "substrate": "spiral_or_3ring_pad",
+                "staff_ruling": "pre_printed",
+            },
+            capture_degradation={
+                "capture_profile": "camera_over_archival_original",
+                "binding_mode": "spiral_wire_o",
+                "jpeg_quality_band": "q_72_92",
+                "physical_aging_tags": ["fold_crease"],
+                "optics_lighting_tags": ["keystone_oblique", "dual_cct_shadow"],
+                "polarity": "positive_dark_on_light",
+            },
+        )
+        manifest = _make_manifest(
+            [cdr_page, hwm_page],
+            engraving_style_vocabulary=["erase_bg_whiteout", "gesperrt_directives"],
+            capture_artifact_vocabulary=["fold_crease", "keystone_oblique", "dual_cct_shadow"],
+            variance_coverage={
+                "engraver_backends": ["lilypond", "verovio", "musescore"],
+                "music_font_families": ["Emmentaler", "Bravura", "Leland"],
+                "dpi_buckets": ["dpi_150_185", "dpi_190_240"],
+                "era_distribution": {"<=18c": 0.25, "19c": 0.30, "20c_21c": 0.45},
+                "clean_vs_degraded_ratio": {"clean_share": 0.35, "degraded_share": 0.65},
+                "anti_collapse_metrics": {
+                    "feature_variance_ratio": 1.02,
+                    "within_page_std_ratio": 0.94,
+                    "max_single_engraver_share": 0.14,
+                    "max_single_music_font_share": 0.18,
+                },
+            },
+        )
+        self.assertEqual(validate_manifest(manifest), [])
+
+        validator = self._build_manifest_validator()
+        if validator is not None:
+            errors = list(validator.iter_errors(manifest))
+            self.assertEqual(errors, [], [e.message for e in errors])
+
+            # Invalid enum inside engraving_variance is rejected by schema
+            bad_manifest = json.loads(json.dumps(manifest))
+            bad_manifest["pages"][0]["engraving_variance"]["tuplet_style"] = "invalid_tuplet_style"
+            self.assertTrue(list(validator.iter_errors(bad_manifest)))
+
+            # Unknown property inside writing_medium is rejected (additionalProperties: false)
+            bad_manifest_2 = json.loads(json.dumps(manifest))
+            bad_manifest_2["pages"][1]["writing_medium"]["unexpected_key"] = True
+            self.assertTrue(list(validator.iter_errors(bad_manifest_2)))
+
+            # Invalid dpi_bucket is rejected
+            bad_manifest_3 = json.loads(json.dumps(manifest))
+            bad_manifest_3["pages"][0]["dpi_bucket"] = "dpi_999"
+            self.assertTrue(list(validator.iter_errors(bad_manifest_3)))
+
 
 class TestGovernanceValidators(unittest.TestCase):
     """Test every governance and schema rule in validate.py."""

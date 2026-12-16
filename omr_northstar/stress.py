@@ -7,7 +7,13 @@ specified in docs/05-adversarial-stress-tests.md.
 
 from __future__ import annotations
 
+import io
+import math
+import pathlib
 import random
+import shutil
+import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
@@ -25,6 +31,25 @@ SPANNER_F1_MIN = 0.95
 STAFF_TRACKING_ACC_MIN = 0.98
 ANNOTATION_DELTA_F1_MAX = 0.03
 ANNOTATION_FALSE_NOTE_RATE_MAX = 0.005
+CAPTURE_STRESS_MAX_DROP = 0.05
+ENGRAVING_STRESS_MAX_DROP = 0.03
+
+PERTURBATION_STAGES: tuple[str, ...] = ("capture", "engraving_ink")
+
+# (min_dpi, max_dpi, scale_factor_relative_to_300dpi)
+DPI_SCALE_BUCKETS: dict[str, tuple[int, int, float]] = {
+    "dpi_115_145": (115, 145, 0.4333),
+    "dpi_150_185": (150, 185, 0.5600),
+    "dpi_190_240": (190, 240, 0.7167),
+    "dpi_250_300": (250, 300, 0.9167),
+}
+
+# Controlled JPEG quality bands: (min_q, max_q)
+JPEG_QUALITY_BANDS: dict[str, tuple[int, int]] = {
+    "clean": (85, 95),
+    "standard": (70, 92),
+    "hard_tail": (55, 69),
+}
 
 _EPS = 1e-9
 
@@ -821,3 +846,1186 @@ def generate_counterfactual_musicxml(
 
     xml_str = ET.tostring(root, encoding="unicode", xml_declaration=True)
     return xml_str, mutation_sites
+
+
+# ---------------------------------------------------------------------------
+# Visual Capture-Stage & Engraving/Ink-Stage Stress Engine (Zero External Deps)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class VisualStressPreset:
+    """Declarative specification for a capture-stage or engraving/ink-stage perturbation."""
+
+    name: str
+    perturbation_stage: str
+    description: str
+    dpi_bucket: str | None = None
+    jpeg_band: str | None = None
+    skip_paper_aging: bool = False
+    skip_ink_degrade: bool = False
+    params: Mapping[str, Any] = field(default_factory=dict)
+    external_profile: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.perturbation_stage not in PERTURBATION_STAGES:
+            raise ValueError(
+                f"perturbation_stage must be one of {PERTURBATION_STAGES}, "
+                f"got {self.perturbation_stage!r}."
+            )
+        if self.dpi_bucket is not None and self.dpi_bucket not in DPI_SCALE_BUCKETS:
+            raise ValueError(f"Unknown dpi_bucket {self.dpi_bucket!r}.")
+        if self.jpeg_band is not None and self.jpeg_band not in JPEG_QUALITY_BANDS:
+            raise ValueError(f"Unknown jpeg_band {self.jpeg_band!r}.")
+
+
+@dataclass(frozen=True)
+class VisualStressResult:
+    """Result of paired clean-vs-stressed visual robustness evaluation."""
+
+    preset_name: str
+    perturbation_stage: str
+    clean_f1: float
+    stressed_f1: float
+    delta_f1: float
+    max_drop: float
+    passed: bool
+    gate_failures: tuple[str, ...] = field(default_factory=tuple)
+
+
+class ImageBuffer:
+    """Zero-dependency row-major 8-bit RGB image buffer (Python stdlib only)."""
+
+    __slots__ = ("width", "height", "data")
+
+    def __init__(self, width: int, height: int, data: bytearray | bytes | None = None) -> None:
+        if width <= 0 or height <= 0:
+            raise ValueError("ImageBuffer width and height must be positive.")
+        expected = width * height * 3
+        if data is None:
+            buf = bytearray([255] * expected)
+        else:
+            buf = bytearray(data)
+            if len(buf) != expected:
+                raise ValueError(
+                    f"ImageBuffer expected {expected} RGB bytes for {width}x{height}, got {len(buf)}."
+                )
+        self.width = int(width)
+        self.height = int(height)
+        self.data = buf
+
+    @classmethod
+    def from_rgb_bytes(cls, width: int, height: int, data: bytes | bytearray) -> "ImageBuffer":
+        return cls(width, height, data)
+
+    def copy(self) -> "ImageBuffer":
+        return ImageBuffer(self.width, self.height, bytearray(self.data))
+
+    def get_pixel(self, x: int, y: int) -> tuple[int, int, int]:
+        idx = (y * self.width + x) * 3
+        return (self.data[idx], self.data[idx + 1], self.data[idx + 2])
+
+    def set_pixel(self, x: int, y: int, rgb: tuple[int, int, int]) -> None:
+        idx = (y * self.width + x) * 3
+        self.data[idx] = _clamp_u8(rgb[0])
+        self.data[idx + 1] = _clamp_u8(rgb[1])
+        self.data[idx + 2] = _clamp_u8(rgb[2])
+
+    def mean_luminance(self) -> float:
+        total = 0.0
+        n = self.width * self.height
+        d = self.data
+        for i in range(0, len(d), 3):
+            total += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]
+        return total / n if n > 0 else 0.0
+
+    def to_ppm_bytes(self) -> bytes:
+        header = f"P6\n{self.width} {self.height}\n255\n".encode("ascii")
+        return header + bytes(self.data)
+
+    @classmethod
+    def from_ppm_bytes(cls, raw: bytes) -> "ImageBuffer":
+        pos = 0
+        n = len(raw)
+        tokens: list[bytes] = []
+        while len(tokens) < 4 and pos < n:
+            while pos < n and raw[pos] in b" \t\r\n":
+                pos += 1
+            if pos < n and raw[pos] == ord("#"):
+                while pos < n and raw[pos] != ord("\n"):
+                    pos += 1
+                continue
+            start = pos
+            while pos < n and raw[pos] not in b" \t\r\n#":
+                pos += 1
+            if pos > start:
+                tokens.append(raw[start:pos])
+        if len(tokens) < 4 or tokens[0] != b"P6":
+            raise ValueError("Invalid binary PPM (P6) payload.")
+        width = int(tokens[1])
+        height = int(tokens[2])
+        maxval = int(tokens[3])
+        if maxval != 255:
+            raise ValueError(f"Unsupported PPM maxval {maxval}; expected 255.")
+        if pos < n and raw[pos] in b" \t\r\n":
+            pos += 1
+        return cls(width, height, raw[pos : pos + width * height * 3])
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, ImageBuffer):
+            return NotImplemented
+        return (
+            self.width == other.width
+            and self.height == other.height
+            and self.data == other.data
+        )
+
+
+VISUAL_STRESS_PRESETS: dict[str, VisualStressPreset] = {
+    # --- Capture-stage (physical media + camera/scanner optics & codec) ---
+    "sheet_music_handheld": VisualStressPreset(
+        name="sheet_music_handheld",
+        perturbation_stage="capture",
+        description=(
+            "Handheld smartphone capture on a music stand: warm paper tone, low-frequency "
+            "mottling, uneven directional lighting/phone shadow, mild perspective keystone, "
+            "190-240 DPI resampling, and controlled standard JPEG compression."
+        ),
+        dpi_bucket="dpi_190_240",
+        jpeg_band="standard",
+        external_profile="SheetMusic",
+        params={
+            "paper_tint": (0.98, 0.96, 0.91),
+            "mottle_strength": 10.0,
+            "lighting_gradient": 0.22,
+            "vignette_strength": 0.14,
+            "keystone_strength": 0.045,
+            "barrel_k1": 0.02,
+            "grain_sigma": 4.0,
+        },
+    ),
+    "book_gutter_bend": VisualStressPreset(
+        name="book_gutter_bend",
+        perturbation_stage="capture",
+        description=(
+            "Open-book binding capture: spine shadow darkening, vertical fold crease, "
+            "perspective/cylindrical page warp, warm paper tone, 150-185 DPI, standard JPEG."
+        ),
+        dpi_bucket="dpi_150_185",
+        jpeg_band="standard",
+        external_profile="BookGutterBend",
+        params={
+            "paper_tint": (0.97, 0.94, 0.87),
+            "mottle_strength": 12.0,
+            "lighting_gradient": 0.28,
+            "vignette_strength": 0.18,
+            "fold_orientation": "vertical",
+            "fold_strength": 0.26,
+            "keystone_strength": 0.055,
+            "barrel_k1": 0.04,
+            "grain_sigma": 4.5,
+        },
+    ),
+    "photocopy_xerox": VisualStressPreset(
+        name="photocopy_xerox",
+        perturbation_stage="capture",
+        description=(
+            "Multi-generation photocopy/Xerox: flat geometry, aggressive bimodal contrast "
+            "clipping, horizontal banding, toner dropout/speckle, 150-185 DPI, standard JPEG."
+        ),
+        dpi_bucket="dpi_150_185",
+        jpeg_band="standard",
+        external_profile="PhotocopyXerox",
+        params={
+            "photocopy_contrast": 2.4,
+            "photocopy_threshold": 155.0,
+            "toner_speckle_prob": 0.008,
+            "banding_strength": 12.0,
+            "grain_sigma": 3.0,
+        },
+    ),
+    "archival_flatbed": VisualStressPreset(
+        name="archival_flatbed",
+        perturbation_stage="capture",
+        description=(
+            "Aged archival flatbed scan: yellowed paper, foxing mottling, reverse-side "
+            "verso bleed-through ghosting, fine sensor grain, 250-300 DPI, clean JPEG."
+        ),
+        dpi_bucket="dpi_250_300",
+        jpeg_band="clean",
+        external_profile="ArchivalFlatbedScan",
+        params={
+            "paper_tint": (0.94, 0.89, 0.77),
+            "mottle_strength": 16.0,
+            "verso_bleed_alpha": 0.11,
+            "fold_orientation": "horizontal",
+            "fold_strength": 0.16,
+            "grain_sigma": 5.0,
+        },
+    ),
+    "library_overhead": VisualStressPreset(
+        name="library_overhead",
+        perturbation_stage="capture",
+        description=(
+            "Overhead library cradle capture: dual-CCT color cast, radial barrel lens "
+            "distortion, edge vignette, mild optical defocus blur, 190-240 DPI, standard JPEG."
+        ),
+        dpi_bucket="dpi_190_240",
+        jpeg_band="standard",
+        external_profile="LibraryOverhead",
+        params={
+            "paper_tint": (0.99, 0.97, 0.93),
+            "lighting_gradient": 0.24,
+            "dual_cct_shift": 14.0,
+            "vignette_strength": 0.22,
+            "barrel_k1": 0.06,
+            "blur_alpha": 0.35,
+            "grain_sigma": 3.5,
+        },
+    ),
+    "camera_only": VisualStressPreset(
+        name="camera_only",
+        perturbation_stage="capture",
+        description=(
+            "Optics, lighting, and codec-only pass for already-aged manuscripts "
+            "(skip_paper_aging=True, skip_ink_degrade=True) to prevent double-aging."
+        ),
+        dpi_bucket="dpi_190_240",
+        jpeg_band="standard",
+        skip_paper_aging=True,
+        skip_ink_degrade=True,
+        external_profile="CameraOnly",
+        params={
+            "lighting_gradient": 0.20,
+            "vignette_strength": 0.15,
+            "keystone_strength": 0.04,
+            "barrel_k1": 0.025,
+            "grain_sigma": 3.0,
+        },
+    ),
+    "low_dpi_pocket": VisualStressPreset(
+        name="low_dpi_pocket",
+        perturbation_stage="capture",
+        description=(
+            "Compact pocket-score / mobile-thumbnail stress: 115-145 DPI downscale bucket "
+            "with hard-tail JPEG compression (q in [55, 69]) and uneven lighting."
+        ),
+        dpi_bucket="dpi_115_145",
+        jpeg_band="hard_tail",
+        external_profile="PhonePhoto",
+        params={
+            "paper_tint": (0.98, 0.97, 0.94),
+            "lighting_gradient": 0.18,
+            "vignette_strength": 0.12,
+            "grain_sigma": 3.0,
+        },
+    ),
+    # --- Engraving/ink-stage (stroke weight, ink contrast & staff decoupling) ---
+    "hairline_faint_ink": VisualStressPreset(
+        name="hairline_faint_ink",
+        perturbation_stage="engraving_ink",
+        description=(
+            "Thin-stroke hairline erosion and reduced ink-vs-paper contrast simulating "
+            "faint graphite, dry nibs, or fine hairline engraving plates."
+        ),
+        params={
+            "morphology_mode": "erode",
+            "morphology_alpha": 0.55,
+            "ink_contrast_scale": 0.58,
+        },
+    ),
+    "heavy_bold_ink": VisualStressPreset(
+        name="heavy_bold_ink",
+        perturbation_stage="engraving_ink",
+        description=(
+            "Thick-stroke dilation and ink pooling simulating bold felt-tip pens, "
+            "over-inked letterpress/photolitho plates, and crowded symbol junctions."
+        ),
+        params={
+            "morphology_mode": "dilate",
+            "morphology_alpha": 0.65,
+            "ink_contrast_scale": 1.15,
+        },
+    ),
+    "ghosted_staff_contrast": VisualStressPreset(
+        name="ghosted_staff_contrast",
+        perturbation_stage="engraving_ink",
+        description=(
+            "Decoupled staff-vs-symbol contrast: attenuates horizontal staff lines toward "
+            "paper tone while preserving vertical stems and notehead ink."
+        ),
+        params={
+            "staff_row_dark_frac": 0.35,
+            "staff_attenuation": 0.65,
+        },
+    ),
+    "ink_nonstationary": VisualStressPreset(
+        name="ink_nonstationary",
+        perturbation_stage="engraving_ink",
+        description=(
+            "Spatially non-stationary ink density across the page simulating quill/fountain "
+            "ink dip or uneven press/toner impression."
+        ),
+        params={
+            "ink_scale_min": 0.42,
+            "ink_scale_max": 1.05,
+        },
+    ),
+}
+
+
+def list_visual_stress_presets(stage: str | None = None) -> tuple[str, ...]:
+    """Return canonical visual stress preset names, optionally filtered by stage."""
+    if stage is not None and stage not in PERTURBATION_STAGES:
+        raise ValueError(f"stage must be None or one of {PERTURBATION_STAGES}, got {stage!r}.")
+    return tuple(
+        name
+        for name, spec in VISUAL_STRESS_PRESETS.items()
+        if stage is None or spec.perturbation_stage == stage
+    )
+
+
+def get_visual_stress_preset(preset_name: str) -> VisualStressPreset:
+    """Look up a registered visual stress preset by name."""
+    if preset_name not in VISUAL_STRESS_PRESETS:
+        raise KeyError(
+            f"Unknown visual stress preset {preset_name!r}. "
+            f"Available: {sorted(VISUAL_STRESS_PRESETS)}"
+        )
+    return VISUAL_STRESS_PRESETS[preset_name]
+
+
+def _clamp_u8(val: float) -> int:
+    if val <= 0.0:
+        return 0
+    if val >= 255.0:
+        return 255
+    return int(val + 0.5)
+
+
+def _sample_bilinear(buf: ImageBuffer, fx: float, fy: float, fill: tuple[int, int, int]) -> tuple[int, int, int]:
+    w, h = buf.width, buf.height
+    if fx < 0.0 or fy < 0.0 or fx > w - 1 or fy > h - 1:
+        return fill
+    x0 = int(math.floor(fx))
+    y0 = int(math.floor(fy))
+    x1 = min(w - 1, x0 + 1)
+    y1 = min(h - 1, y0 + 1)
+    tx = fx - x0
+    ty = fy - y0
+    d = buf.data
+    i00 = (y0 * w + x0) * 3
+    i10 = (y0 * w + x1) * 3
+    i01 = (y1 * w + x0) * 3
+    i11 = (y1 * w + x1) * 3
+    w00 = (1.0 - tx) * (1.0 - ty)
+    w10 = tx * (1.0 - ty)
+    w01 = (1.0 - tx) * ty
+    w11 = tx * ty
+    return (
+        _clamp_u8(d[i00] * w00 + d[i10] * w10 + d[i01] * w01 + d[i11] * w11),
+        _clamp_u8(d[i00 + 1] * w00 + d[i10 + 1] * w10 + d[i01 + 1] * w01 + d[i11 + 1] * w11),
+        _clamp_u8(d[i00 + 2] * w00 + d[i10 + 2] * w10 + d[i01 + 2] * w01 + d[i11 + 2] * w11),
+    )
+
+
+def _apply_paper_tone_and_mottling(
+    buf: ImageBuffer,
+    rng: random.Random,
+    *,
+    paper_tint: tuple[float, float, float],
+    mottle_strength: float,
+) -> None:
+    w, h = buf.width, buf.height
+    gw, gh = 6, 6
+    grid = [[rng.uniform(-1.0, 1.0) for _ in range(gw)] for _ in range(gh)]
+    tr, tg, tb = paper_tint
+    d = buf.data
+    for y in range(h):
+        gy = (y / max(1, h - 1)) * (gh - 1)
+        y0 = int(gy)
+        y1 = min(gh - 1, y0 + 1)
+        ty = gy - y0
+        row0 = grid[y0]
+        row1 = grid[y1]
+        for x in range(w):
+            gx = (x / max(1, w - 1)) * (gw - 1)
+            x0 = int(gx)
+            x1 = min(gw - 1, x0 + 1)
+            tx = gx - x0
+            nval = (
+                row0[x0] * (1.0 - tx) * (1.0 - ty)
+                + row0[x1] * tx * (1.0 - ty)
+                + row1[x0] * (1.0 - tx) * ty
+                + row1[x1] * tx * ty
+            ) * mottle_strength
+            idx = (y * w + x) * 3
+            d[idx] = _clamp_u8(d[idx] * tr + nval)
+            d[idx + 1] = _clamp_u8(d[idx + 1] * tg + nval * 0.95)
+            d[idx + 2] = _clamp_u8(d[idx + 2] * tb + nval * 0.85)
+
+
+def _apply_lighting_and_shadow(
+    buf: ImageBuffer,
+    rng: random.Random,
+    *,
+    gradient_strength: float,
+    vignette_strength: float,
+    dual_cct_shift: float = 0.0,
+) -> dict[str, float]:
+    w, h = buf.width, buf.height
+    angle = rng.uniform(0.0, 2.0 * math.pi)
+    ca, sa = math.cos(angle), math.sin(angle)
+    d = buf.data
+    for y in range(h):
+        ny = (y / max(1, h - 1)) * 2.0 - 1.0
+        for x in range(w):
+            nx = (x / max(1, w - 1)) * 2.0 - 1.0
+            proj = (nx * ca + ny * sa) * 0.5  # [-0.7, 0.7]
+            r2 = nx * nx + ny * ny
+            gain = 1.0 - gradient_strength * max(0.0, proj + 0.35) - vignette_strength * 0.35 * r2
+            gain = max(0.45, min(1.12, gain))
+            cct = dual_cct_shift * nx
+            idx = (y * w + x) * 3
+            d[idx] = _clamp_u8(d[idx] * gain + cct)
+            d[idx + 1] = _clamp_u8(d[idx + 1] * gain)
+            d[idx + 2] = _clamp_u8(d[idx + 2] * gain - cct)
+    return {"lighting_angle_rad": round(angle, 4)}
+
+
+def _apply_fold_crease(
+    buf: ImageBuffer,
+    rng: random.Random,
+    *,
+    orientation: str,
+    strength: float,
+) -> dict[str, Any]:
+    w, h = buf.width, buf.height
+    pos_frac = rng.uniform(0.32, 0.68)
+    tilt = rng.uniform(-0.04, 0.04)
+    sigma = max(1.5, min(w, h) * 0.025)
+    inv_2s2 = 1.0 / (2.0 * sigma * sigma)
+    d = buf.data
+    for y in range(h):
+        for x in range(w):
+            if orientation == "vertical":
+                center = pos_frac * w + tilt * (y - h * 0.5)
+                dist = x - center
+            else:
+                center = pos_frac * h + tilt * (x - w * 0.5)
+                dist = y - center
+            dip = math.exp(-(dist * dist) * inv_2s2)
+            ridge = math.exp(-((dist - sigma) ** 2) * inv_2s2) * 0.35
+            factor = max(0.5, min(1.08, 1.0 - strength * dip + strength * ridge))
+            idx = (y * w + x) * 3
+            d[idx] = _clamp_u8(d[idx] * factor)
+            d[idx + 1] = _clamp_u8(d[idx + 1] * factor)
+            d[idx + 2] = _clamp_u8(d[idx + 2] * factor)
+    return {"fold_orientation": orientation, "fold_pos_frac": round(pos_frac, 4)}
+
+
+def _apply_geometric_warp(
+    buf: ImageBuffer,
+    rng: random.Random,
+    *,
+    keystone_strength: float,
+    barrel_k1: float,
+    fill: tuple[int, int, int],
+) -> tuple[ImageBuffer, dict[str, float]]:
+    w, h = buf.width, buf.height
+    ks_x = rng.uniform(-keystone_strength, keystone_strength) if keystone_strength > 0.0 else 0.0
+    ks_y = rng.uniform(-keystone_strength * 0.6, keystone_strength * 0.6) if keystone_strength > 0.0 else 0.0
+    out = ImageBuffer(w, h)
+    od = out.data
+    cx = (w - 1) * 0.5
+    cy = (h - 1) * 0.5
+    inv_cx = 1.0 / max(1.0, cx)
+    inv_cy = 1.0 / max(1.0, cy)
+    for y in range(h):
+        ny = (y - cy) * inv_cy
+        for x in range(w):
+            nx = (x - cx) * inv_cx
+            denom = max(0.65, 1.0 + ks_x * ny + ks_y * nx)
+            px = nx / denom
+            py = ny / denom
+            if barrel_k1 != 0.0:
+                r2 = px * px + py * py
+                rad = 1.0 + barrel_k1 * r2
+                px *= rad
+                py *= rad
+            sx = px * cx + cx
+            sy = py * cy + cy
+            r, g, b = _sample_bilinear(buf, sx, sy, fill)
+            idx = (y * w + x) * 3
+            od[idx] = r
+            od[idx + 1] = g
+            od[idx + 2] = b
+    return out, {"keystone_x": round(ks_x, 5), "keystone_y": round(ks_y, 5), "barrel_k1": round(barrel_k1, 5)}
+
+
+def _apply_verso_bleed(buf: ImageBuffer, *, alpha: float) -> None:
+    w, h = buf.width, buf.height
+    src = bytes(buf.data)
+    d = buf.data
+    for y in range(h):
+        for x in range(w):
+            mx = (w - 1) - x
+            midx = (y * w + mx) * 3
+            mlum = 0.299 * src[midx] + 0.587 * src[midx + 1] + 0.114 * src[midx + 2]
+            ink_darkness = max(0.0, 235.0 - mlum)
+            if ink_darkness > 0.0:
+                drop = alpha * ink_darkness
+                idx = (y * w + x) * 3
+                d[idx] = _clamp_u8(d[idx] - drop * 0.85)
+                d[idx + 1] = _clamp_u8(d[idx + 1] - drop * 0.90)
+                d[idx + 2] = _clamp_u8(d[idx + 2] - drop)
+
+
+def _apply_photocopy_effects(
+    buf: ImageBuffer,
+    rng: random.Random,
+    *,
+    contrast: float,
+    threshold: float,
+    speckle_prob: float,
+    banding_strength: float,
+) -> None:
+    w, h = buf.width, buf.height
+    phase = rng.uniform(0.0, 2.0 * math.pi)
+    freq = rng.uniform(0.25, 0.55)
+    d = buf.data
+    for y in range(h):
+        band = math.sin(y * freq + phase) * banding_strength
+        for x in range(w):
+            idx = (y * w + x) * 3
+            lum = 0.299 * d[idx] + 0.587 * d[idx + 1] + 0.114 * d[idx + 2] + band
+            pushed = (lum - threshold) * contrast + threshold
+            if rng.random() < speckle_prob:
+                pushed = 20.0 if pushed > 128.0 else 235.0
+            v = _clamp_u8(pushed)
+            d[idx] = v
+            d[idx + 1] = v
+            d[idx + 2] = v
+
+
+def _apply_box_blur(buf: ImageBuffer, *, alpha: float) -> ImageBuffer:
+    w, h = buf.width, buf.height
+    out = ImageBuffer(w, h)
+    src = buf.data
+    od = out.data
+    keep = 1.0 - alpha
+    for y in range(h):
+        y0 = max(0, y - 1)
+        y1 = min(h - 1, y + 1)
+        for x in range(w):
+            x0 = max(0, x - 1)
+            x1 = min(w - 1, x + 1)
+            sr = sg = sb = 0
+            cnt = 0
+            for yy in range(y0, y1 + 1):
+                for xx in range(x0, x1 + 1):
+                    i = (yy * w + xx) * 3
+                    sr += src[i]
+                    sg += src[i + 1]
+                    sb += src[i + 2]
+                    cnt += 1
+            idx = (y * w + x) * 3
+            od[idx] = _clamp_u8(src[idx] * keep + (sr / cnt) * alpha)
+            od[idx + 1] = _clamp_u8(src[idx + 1] * keep + (sg / cnt) * alpha)
+            od[idx + 2] = _clamp_u8(src[idx + 2] * keep + (sb / cnt) * alpha)
+    return out
+
+
+def _apply_grain(buf: ImageBuffer, rng: random.Random, *, sigma: float) -> None:
+    d = buf.data
+    for i in range(0, len(d), 3):
+        n = rng.gauss(0.0, sigma)
+        d[i] = _clamp_u8(d[i] + n)
+        d[i + 1] = _clamp_u8(d[i + 1] + n)
+        d[i + 2] = _clamp_u8(d[i + 2] + n)
+
+
+def _resize_bilinear(buf: ImageBuffer, new_w: int, new_h: int) -> ImageBuffer:
+    new_w = max(1, int(new_w))
+    new_h = max(1, int(new_h))
+    out = ImageBuffer(new_w, new_h)
+    od = out.data
+    sx_scale = (buf.width - 1) / max(1, new_w - 1)
+    sy_scale = (buf.height - 1) / max(1, new_h - 1)
+    for y in range(new_h):
+        fy = y * sy_scale
+        for x in range(new_w):
+            fx = x * sx_scale
+            r, g, b = _sample_bilinear(buf, fx, fy, (255, 255, 255))
+            idx = (y * new_w + x) * 3
+            od[idx] = r
+            od[idx + 1] = g
+            od[idx + 2] = b
+    return out
+
+
+def _apply_dpi_resample(buf: ImageBuffer, scale: float) -> ImageBuffer:
+    if scale >= 0.99:
+        return buf
+    dw = max(4, int(round(buf.width * scale)))
+    dh = max(4, int(round(buf.height * scale)))
+    small = _resize_bilinear(buf, dw, dh)
+    return _resize_bilinear(small, buf.width, buf.height)
+
+
+def _apply_jpeg_artifact(buf: ImageBuffer, quality: int) -> tuple[ImageBuffer, str]:
+    """Apply real JPEG round-trip via Pillow if installed, else deterministic 8x8 block quantization."""
+    try:
+        from PIL import Image as _PILImage  # type: ignore[import-not-found]
+    except ImportError:
+        _PILImage = None
+
+    if _PILImage is not None:
+        pil_img = _PILImage.frombytes("RGB", (buf.width, buf.height), bytes(buf.data))
+        bio = io.BytesIO()
+        pil_img.save(bio, format="JPEG", quality=int(quality), subsampling="4:2:0")
+        bio.seek(0)
+        decoded = _PILImage.open(bio).convert("RGB")
+        return ImageBuffer(decoded.width, decoded.height, decoded.tobytes()), "pillow_jpeg"
+
+    # Zero-dependency deterministic 8x8 block quantization fallback
+    step = max(2, int(round((100 - quality) * 0.45)))
+    w, h = buf.width, buf.height
+    out = buf.copy()
+    d = out.data
+    for by in range(0, h, 8):
+        for bx in range(0, w, 8):
+            y_end = min(h, by + 8)
+            x_end = min(w, bx + 8)
+            # Compute block mean chroma and quantize residual
+            for yy in range(by, y_end):
+                for xx in range(bx, x_end):
+                    idx = (yy * w + xx) * 3
+                    for c in range(3):
+                        q = round(d[idx + c] / step) * step
+                        d[idx + c] = _clamp_u8(0.65 * d[idx + c] + 0.35 * q)
+    return out, "stdlib_block_quant"
+
+
+def _apply_stroke_morphology(buf: ImageBuffer, *, mode: str, alpha: float) -> ImageBuffer:
+    """3x3 morphological erosion (hairline thinning) or dilation (bold ink pooling)."""
+    w, h = buf.width, buf.height
+    out = ImageBuffer(w, h)
+    src = buf.data
+    od = out.data
+    keep = 1.0 - alpha
+    is_erode = mode == "erode"
+    for y in range(h):
+        y0 = max(0, y - 1)
+        y1 = min(h - 1, y + 1)
+        for x in range(w):
+            x0 = max(0, x - 1)
+            x1 = min(w - 1, x + 1)
+            ext_r = 0 if is_erode else 255
+            ext_g = 0 if is_erode else 255
+            ext_b = 0 if is_erode else 255
+            for yy in range(y0, y1 + 1):
+                for xx in range(x0, x1 + 1):
+                    i = (yy * w + xx) * 3
+                    if is_erode:
+                        if src[i] > ext_r:
+                            ext_r = src[i]
+                        if src[i + 1] > ext_g:
+                            ext_g = src[i + 1]
+                        if src[i + 2] > ext_b:
+                            ext_b = src[i + 2]
+                    else:
+                        if src[i] < ext_r:
+                            ext_r = src[i]
+                        if src[i + 1] < ext_g:
+                            ext_g = src[i + 1]
+                        if src[i + 2] < ext_b:
+                            ext_b = src[i + 2]
+            idx = (y * w + x) * 3
+            od[idx] = _clamp_u8(src[idx] * keep + ext_r * alpha)
+            od[idx + 1] = _clamp_u8(src[idx + 1] * keep + ext_g * alpha)
+            od[idx + 2] = _clamp_u8(src[idx + 2] * keep + ext_b * alpha)
+    return out
+
+
+def _apply_ink_contrast_scale(
+    buf: ImageBuffer,
+    *,
+    contrast_scale: float,
+    paper_level: float = 248.0,
+) -> None:
+    scale = max(0.15, float(contrast_scale))
+    d = buf.data
+    for i in range(0, len(d), 3):
+        for c in range(3):
+            v = d[i + c]
+            if v < paper_level:
+                d[i + c] = _clamp_u8(paper_level - (paper_level - v) * scale)
+
+
+def _apply_ghosted_staff_contrast(
+    buf: ImageBuffer,
+    *,
+    staff_row_dark_frac: float,
+    staff_attenuation: float,
+    paper_level: float = 248.0,
+) -> dict[str, int]:
+    """Attenuate horizontal staff-like rows while preserving vertical stems and notehead ink."""
+    w, h = buf.width, buf.height
+    src = bytes(buf.data)
+    d = buf.data
+    dark_thresh = 160.0
+    staff_rows: set[int] = set()
+    for y in range(h):
+        dark = 0
+        for x in range(w):
+            i = (y * w + x) * 3
+            if (0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2]) < dark_thresh:
+                dark += 1
+        if (dark / max(1, w)) >= staff_row_dark_frac:
+            staff_rows.add(y)
+
+    attenuated_pixels = 0
+    for y in staff_rows:
+        y_up = max(0, y - 1)
+        y_dn = min(h - 1, y + 1)
+        for x in range(w):
+            i = (y * w + x) * 3
+            lum = 0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2]
+            if lum >= dark_thresh:
+                continue
+            # Preserve pixels that belong to vertical strokes/noteheads (dark above OR below)
+            i_up = (y_up * w + x) * 3
+            i_dn = (y_dn * w + x) * 3
+            lum_up = 0.299 * src[i_up] + 0.587 * src[i_up + 1] + 0.114 * src[i_up + 2]
+            lum_dn = 0.299 * src[i_dn] + 0.587 * src[i_dn + 1] + 0.114 * src[i_dn + 2]
+            if (y_up != y and lum_up < dark_thresh) or (y_dn != y and lum_dn < dark_thresh):
+                continue
+            for c in range(3):
+                d[i + c] = _clamp_u8(src[i + c] + (paper_level - src[i + c]) * staff_attenuation)
+            attenuated_pixels += 1
+    return {"detected_staff_rows": len(staff_rows), "attenuated_staff_pixels": attenuated_pixels}
+
+
+def _apply_ink_nonstationary(
+    buf: ImageBuffer,
+    rng: random.Random,
+    *,
+    ink_scale_min: float,
+    ink_scale_max: float,
+    paper_level: float = 248.0,
+) -> dict[str, float]:
+    w, h = buf.width, buf.height
+    angle = rng.uniform(0.0, 2.0 * math.pi)
+    ca, sa = math.cos(angle), math.sin(angle)
+    d = buf.data
+    for y in range(h):
+        ny = (y / max(1, h - 1)) * 2.0 - 1.0
+        for x in range(w):
+            nx = (x / max(1, w - 1)) * 2.0 - 1.0
+            t = max(0.0, min(1.0, 0.5 + 0.5 * (nx * ca + ny * sa)))
+            scale = ink_scale_min + (ink_scale_max - ink_scale_min) * t
+            idx = (y * w + x) * 3
+            for c in range(3):
+                v = d[idx + c]
+                if v < paper_level:
+                    d[idx + c] = _clamp_u8(paper_level - (paper_level - v) * scale)
+    return {"ink_gradient_angle_rad": round(angle, 4)}
+
+
+def _resolve_external_cli(external_cli: str | pathlib.Path | None) -> str | None:
+    if external_cli is None:
+        return None
+    cli_str = str(external_cli)
+    if pathlib.Path(cli_str).is_file():
+        return cli_str
+    return shutil.which(cli_str)
+
+
+def _run_external_degrader_cli(
+    binary: str,
+    input_path: pathlib.Path,
+    preset: VisualStressPreset,
+    seed: int,
+) -> tuple[pathlib.Path, dict[str, Any]]:
+    """Invoke an optional external degradation CLI binary (e.g., photo-degrade)."""
+    out_dir = pathlib.Path(tempfile.mkdtemp(prefix="omr_ns_stress_"))
+    cmd = [
+        binary,
+        "--input",
+        str(input_path),
+        "--out-dir",
+        str(out_dir),
+        "--seed",
+        str(seed),
+    ]
+    if preset.external_profile:
+        cmd.extend(["--profile", preset.external_profile])
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"External degrader CLI failed (exit={proc.returncode}): {proc.stderr.strip()}"
+        )
+    candidates = sorted(
+        p
+        for p in out_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg", ".ppm"}
+    )
+    if not candidates:
+        raise RuntimeError(f"External degrader CLI produced no image output in {out_dir}")
+    return candidates[0], {"command": cmd, "out_dir": str(out_dir)}
+
+
+def apply_visual_stress(
+    image: ImageBuffer | pathlib.Path | str | Any,
+    preset: str | VisualStressPreset,
+    *,
+    seed: int = 42,
+    external_cli: str | pathlib.Path | None = None,
+    require_external: bool = False,
+    source_is_aged: bool = False,
+) -> tuple[Any, dict[str, Any]]:
+    """Apply a deterministic capture-stage or engraving/ink-stage visual stress preset.
+
+    Supports ``ImageBuffer`` (zero external dependencies), ``PIL.Image.Image`` (when
+    Pillow is installed), or a filesystem path (``str | pathlib.Path``). When
+    ``external_cli`` points to an installed external CLI degrader (e.g. ``photo-degrade``)
+    and the preset is capture-stage, delegates to that CLI; otherwise falls back cleanly
+    to the self-contained pure-Python engine unless ``require_external=True``.
+
+    Returns ``(stressed_image, metadata)`` where ``metadata["perturbation_stage"]``
+    explicitly distinguishes ``"capture"`` from ``"engraving_ink"``.
+    """
+    spec = get_visual_stress_preset(preset) if isinstance(preset, str) else preset
+    if not isinstance(spec, VisualStressPreset):
+        raise TypeError("preset must be a preset name (str) or VisualStressPreset.")
+
+    # Optional external CLI path for capture-stage presets on image files
+    external_fallback_reason: str | None = None
+    if external_cli is not None:
+        resolved_bin = _resolve_external_cli(external_cli)
+        if resolved_bin is None:
+            if require_external:
+                raise FileNotFoundError(f"External degrader CLI not found: {external_cli!r}")
+            external_fallback_reason = "binary_not_found"
+        elif spec.perturbation_stage == "capture" and isinstance(image, (str, pathlib.Path)):
+            in_path = pathlib.Path(image)
+            out_path, cli_info = _run_external_degrader_cli(resolved_bin, in_path, spec, seed)
+            meta: dict[str, Any] = {
+                "preset_name": spec.name,
+                "perturbation_stage": spec.perturbation_stage,
+                "backend": "external_cli",
+                "external_binary": resolved_bin,
+                "external_profile": spec.external_profile,
+                "seed": int(seed),
+                "skip_paper_aging": bool(spec.skip_paper_aging or source_is_aged),
+                "skip_ink_degrade": bool(spec.skip_ink_degrade or source_is_aged),
+                "double_aging_guarded": bool(source_is_aged and not spec.skip_paper_aging),
+                "dpi_bucket": spec.dpi_bucket,
+                "jpeg_band": spec.jpeg_band,
+                "applied_ops": ["external_cli"],
+                "params": cli_info,
+            }
+            return out_path, meta
+        elif require_external:
+            raise ValueError(
+                "require_external=True requires a capture-stage preset and a file path input."
+            )
+
+    # Normalize input into ImageBuffer
+    input_kind = "buffer"
+    pil_mod = None
+    if isinstance(image, ImageBuffer):
+        work = image.copy()
+    elif isinstance(image, (str, pathlib.Path)):
+        in_path = pathlib.Path(image)
+        if in_path.suffix.lower() == ".ppm":
+            work = ImageBuffer.from_ppm_bytes(in_path.read_bytes())
+        else:
+            try:
+                from PIL import Image as _PILImage  # type: ignore[import-not-found]
+            except ImportError as exc:
+                raise ImportError(
+                    "Reading PNG/JPEG paths requires Pillow, or pass an ImageBuffer / .ppm file."
+                ) from exc
+            pil_mod = _PILImage
+            pil_in = _PILImage.open(in_path).convert("RGB")
+            work = ImageBuffer(pil_in.width, pil_in.height, pil_in.tobytes())
+            input_kind = "pil_from_path"
+    elif hasattr(image, "mode") and hasattr(image, "tobytes") and hasattr(image, "size"):
+        # Duck-typed PIL.Image.Image
+        rgb_img = image.convert("RGB")
+        work = ImageBuffer(rgb_img.size[0], rgb_img.size[1], rgb_img.tobytes())
+        input_kind = "pil"
+        try:
+            from PIL import Image as _PILImage  # type: ignore[import-not-found]
+
+            pil_mod = _PILImage
+        except ImportError:  # pragma: no cover
+            pil_mod = None
+    else:
+        raise TypeError(
+            "image must be an ImageBuffer, PIL.Image.Image, or filesystem path (str | Path)."
+        )
+
+    orig_w, orig_h = work.width, work.height
+    rng = random.Random(seed)
+    p = dict(spec.params)
+    applied_ops: list[str] = []
+    sampled_params: dict[str, Any] = {}
+
+    # Double-aging guard for already-aged historical manuscripts
+    skip_paper_aging = bool(spec.skip_paper_aging)
+    skip_ink_degrade = bool(spec.skip_ink_degrade)
+    double_aging_guarded = False
+    if source_is_aged and spec.perturbation_stage == "capture":
+        if not skip_paper_aging or not skip_ink_degrade:
+            double_aging_guarded = True
+        skip_paper_aging = True
+        skip_ink_degrade = True
+
+    effective_dpi: int | None = None
+    jpeg_quality: int | None = None
+
+    if spec.perturbation_stage == "capture":
+        paper_tint = tuple(p.get("paper_tint", (1.0, 1.0, 1.0)))
+        fill_rgb = (
+            _clamp_u8(245.0 * paper_tint[0]),
+            _clamp_u8(245.0 * paper_tint[1]),
+            _clamp_u8(245.0 * paper_tint[2]),
+        )
+
+        if not skip_paper_aging and ("paper_tint" in p or "mottle_strength" in p):
+            _apply_paper_tone_and_mottling(
+                work,
+                rng,
+                paper_tint=(float(paper_tint[0]), float(paper_tint[1]), float(paper_tint[2])),
+                mottle_strength=float(p.get("mottle_strength", 0.0)),
+            )
+            applied_ops.append("paper_tone_mottling")
+
+        if not skip_paper_aging and float(p.get("verso_bleed_alpha", 0.0)) > 0.0:
+            alpha = float(p["verso_bleed_alpha"])
+            _apply_verso_bleed(work, alpha=alpha)
+            applied_ops.append("verso_bleed")
+            sampled_params["verso_bleed_alpha"] = alpha
+
+        if not skip_ink_degrade and "photocopy_contrast" in p:
+            _apply_photocopy_effects(
+                work,
+                rng,
+                contrast=float(p["photocopy_contrast"]),
+                threshold=float(p.get("photocopy_threshold", 155.0)),
+                speckle_prob=float(p.get("toner_speckle_prob", 0.005)),
+                banding_strength=float(p.get("banding_strength", 8.0)),
+            )
+            applied_ops.append("photocopy_xerox")
+
+        if "fold_strength" in p and float(p["fold_strength"]) > 0.0:
+            fold_meta = _apply_fold_crease(
+                work,
+                rng,
+                orientation=str(p.get("fold_orientation", "vertical")),
+                strength=float(p["fold_strength"]),
+            )
+            applied_ops.append("fold_crease")
+            sampled_params.update(fold_meta)
+
+        if (
+            float(p.get("keystone_strength", 0.0)) > 0.0
+            or float(p.get("barrel_k1", 0.0)) != 0.0
+        ):
+            work, geom_meta = _apply_geometric_warp(
+                work,
+                rng,
+                keystone_strength=float(p.get("keystone_strength", 0.0)),
+                barrel_k1=float(p.get("barrel_k1", 0.0)),
+                fill=fill_rgb,
+            )
+            applied_ops.append("geometric_warp")
+            sampled_params.update(geom_meta)
+
+        if (
+            float(p.get("lighting_gradient", 0.0)) > 0.0
+            or float(p.get("vignette_strength", 0.0)) > 0.0
+            or float(p.get("dual_cct_shift", 0.0)) != 0.0
+        ):
+            light_meta = _apply_lighting_and_shadow(
+                work,
+                rng,
+                gradient_strength=float(p.get("lighting_gradient", 0.0)),
+                vignette_strength=float(p.get("vignette_strength", 0.0)),
+                dual_cct_shift=float(p.get("dual_cct_shift", 0.0)),
+            )
+            applied_ops.append("lighting_shadow")
+            sampled_params.update(light_meta)
+
+        if float(p.get("blur_alpha", 0.0)) > 0.0:
+            work = _apply_box_blur(work, alpha=float(p["blur_alpha"]))
+            applied_ops.append("optical_blur")
+
+        if float(p.get("grain_sigma", 0.0)) > 0.0:
+            _apply_grain(work, rng, sigma=float(p["grain_sigma"]))
+            applied_ops.append("sensor_grain")
+
+        if spec.dpi_bucket is not None:
+            min_dpi, max_dpi, scale = DPI_SCALE_BUCKETS[spec.dpi_bucket]
+            effective_dpi = rng.randint(min_dpi, max_dpi)
+            work = _apply_dpi_resample(work, scale)
+            applied_ops.append("dpi_resample")
+            sampled_params["dpi_scale"] = scale
+
+        if spec.jpeg_band is not None:
+            min_q, max_q = JPEG_QUALITY_BANDS[spec.jpeg_band]
+            jpeg_quality = rng.randint(min_q, max_q)
+            work, codec_mode = _apply_jpeg_artifact(work, jpeg_quality)
+            applied_ops.append("jpeg_compression")
+            sampled_params["jpeg_codec_mode"] = codec_mode
+
+    else:  # perturbation_stage == "engraving_ink"
+        if "morphology_mode" in p:
+            mode = str(p["morphology_mode"])
+            alpha = float(p.get("morphology_alpha", 0.5))
+            work = _apply_stroke_morphology(work, mode=mode, alpha=alpha)
+            applied_ops.append(f"stroke_{mode}")
+            sampled_params["morphology_mode"] = mode
+            sampled_params["morphology_alpha"] = alpha
+
+        if "ink_contrast_scale" in p:
+            cscale = float(p["ink_contrast_scale"])
+            _apply_ink_contrast_scale(work, contrast_scale=cscale)
+            applied_ops.append("ink_contrast_scale")
+            sampled_params["ink_contrast_scale"] = cscale
+
+        if "staff_attenuation" in p:
+            staff_meta = _apply_ghosted_staff_contrast(
+                work,
+                staff_row_dark_frac=float(p.get("staff_row_dark_frac", 0.35)),
+                staff_attenuation=float(p["staff_attenuation"]),
+            )
+            applied_ops.append("ghosted_staff_contrast")
+            sampled_params.update(staff_meta)
+
+        if "ink_scale_min" in p and "ink_scale_max" in p:
+            ns_meta = _apply_ink_nonstationary(
+                work,
+                rng,
+                ink_scale_min=float(p["ink_scale_min"]),
+                ink_scale_max=float(p["ink_scale_max"]),
+            )
+            applied_ops.append("ink_nonstationary")
+            sampled_params.update(ns_meta)
+
+    metadata: dict[str, Any] = {
+        "preset_name": spec.name,
+        "perturbation_stage": spec.perturbation_stage,
+        "backend": "builtin_python",
+        "seed": int(seed),
+        "width": orig_w,
+        "height": orig_h,
+        "output_width": work.width,
+        "output_height": work.height,
+        "skip_paper_aging": skip_paper_aging,
+        "skip_ink_degrade": skip_ink_degrade,
+        "double_aging_guarded": double_aging_guarded,
+        "dpi_bucket": spec.dpi_bucket,
+        "effective_dpi": effective_dpi,
+        "jpeg_band": spec.jpeg_band,
+        "jpeg_quality": jpeg_quality,
+        "applied_ops": applied_ops,
+        "params": sampled_params,
+    }
+    if external_fallback_reason is not None:
+        metadata["external_fallback_reason"] = external_fallback_reason
+
+    if input_kind in ("pil", "pil_from_path") and pil_mod is not None:
+        out_img = pil_mod.frombytes("RGB", (work.width, work.height), bytes(work.data))
+        return out_img, metadata
+    return work, metadata
+
+
+def score_visual_stress_robustness(
+    clean_f1: float,
+    stressed_f1: float,
+    *,
+    perturbation_stage: str,
+    preset_name: str,
+    max_drop: float | None = None,
+) -> VisualStressResult:
+    """Evaluate paired clean-vs-stressed F1 drop for capture or engraving/ink perturbations."""
+    if perturbation_stage not in PERTURBATION_STAGES:
+        raise ValueError(
+            f"perturbation_stage must be one of {PERTURBATION_STAGES}, got {perturbation_stage!r}."
+        )
+    if not (
+        math.isfinite(clean_f1)
+        and math.isfinite(stressed_f1)
+        and 0.0 <= clean_f1 <= 1.0
+        and 0.0 <= stressed_f1 <= 1.0
+    ):
+        raise ValueError("clean_f1 and stressed_f1 must be finite floats in [0.0, 1.0].")
+
+    threshold = (
+        float(max_drop)
+        if max_drop is not None
+        else (
+            CAPTURE_STRESS_MAX_DROP
+            if perturbation_stage == "capture"
+            else ENGRAVING_STRESS_MAX_DROP
+        )
+    )
+    if not (math.isfinite(threshold) and 0.0 <= threshold <= 1.0):
+        raise ValueError("max_drop must be a finite float in [0.0, 1.0].")
+
+    delta_f1 = max(0.0, clean_f1 - stressed_f1)
+    failures = (
+        ()
+        if delta_f1 <= threshold + _EPS
+        else (
+            f"{perturbation_stage}:{preset_name} delta_f1={delta_f1:.4f} > {threshold:.4f}",
+        )
+    )
+    return VisualStressResult(
+        preset_name=preset_name,
+        perturbation_stage=perturbation_stage,
+        clean_f1=clean_f1,
+        stressed_f1=stressed_f1,
+        delta_f1=delta_f1,
+        max_drop=threshold,
+        passed=len(failures) == 0,
+        gate_failures=failures,
+    )
+
+
+def summarize_visual_stress_by_stage(
+    results: Sequence[VisualStressResult],
+) -> dict[str, Any]:
+    """Aggregate visual stress robustness results separated by capture vs engraving_ink stage."""
+    by_stage: dict[str, dict[str, Any]] = {}
+    for stage in PERTURBATION_STAGES:
+        stage_res = [r for r in results if r.perturbation_stage == stage]
+        if not stage_res:
+            by_stage[stage] = {
+                "count": 0,
+                "passed_count": 0,
+                "pass_rate": None,
+                "mean_delta_f1": None,
+                "max_delta_f1": None,
+                "worst_preset": None,
+            }
+        else:
+            passed_cnt = sum(1 for r in stage_res if r.passed)
+            worst = max(stage_res, key=lambda r: r.delta_f1)
+            by_stage[stage] = {
+                "count": len(stage_res),
+                "passed_count": passed_cnt,
+                "pass_rate": round(passed_cnt / len(stage_res), 4),
+                "mean_delta_f1": round(sum(r.delta_f1 for r in stage_res) / len(stage_res), 4),
+                "max_delta_f1": round(worst.delta_f1, 4),
+                "worst_preset": worst.preset_name,
+            }
+    return {
+        "total_count": len(results),
+        "all_passed": all(r.passed for r in results),
+        "by_stage": by_stage,
+    }

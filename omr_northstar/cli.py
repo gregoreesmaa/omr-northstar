@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import hashlib
 import json
 import os
@@ -274,6 +275,153 @@ def _make_unparseable_page(
     )
 
 
+def _eval_single_page_task(
+    task: tuple[
+        str,
+        str,
+        str,
+        str,
+        bool,
+        str | None,
+        str | None,
+        str | None,
+        str | None,
+        pathlib.Path,
+        pathlib.Path,
+    ],
+) -> PageMetrics:
+    """Top-level picklable worker for evaluating a single manifest page (Windows spawn-safe)."""
+    (
+        page_id,
+        work_id,
+        domain,
+        tier,
+        is_nc,
+        paired_anchor_id,
+        engraver,
+        source_type,
+        visual_severity,
+        gt_path,
+        pred_dir,
+    ) = task
+
+    gt_xml = read_musicxml_text(gt_path)
+    raw_gt = parse_musicxml(gt_xml)
+    effective_nc = is_nc or (raw_gt.total_notes == 0 and raw_gt.total_measures == 0)
+
+    found = _find_prediction_file(pred_dir, page_id)
+    if found is None:
+        gt_score = _prune_empty_gt_parts(raw_gt)
+        gt_tc = float(sum(_measure_transcribe_cost(m) for m in gt_score.measures))
+        return _make_unparseable_page(
+            page_id=page_id,
+            work_id=work_id,
+            domain=domain,
+            tier=tier,
+            gt_tc=gt_tc,
+            n_gt=gt_score.total_notes,
+            m_gt=gt_score.total_measures,
+            paired_anchor_id=paired_anchor_id,
+            engraver=engraver,
+            source_type=source_type,
+            visual_severity=visual_severity,
+            is_negative_control=effective_nc,
+        )
+
+    pred_kind, pred_path = found
+    try:
+        if pred_kind in ("empty_json", "abstain"):
+            gt_score = _prune_empty_gt_parts(raw_gt)
+            gt_tc = float(sum(_measure_transcribe_cost(m) for m in gt_score.measures))
+            if pred_kind == "empty_json":
+                sentinel = json.loads(pred_path.read_text(encoding="utf-8-sig"))
+                if not isinstance(sentinel, Mapping) or sentinel.get("has_music", False) is not False:
+                    raise ValueError(f"Invalid .empty.json sentinel: {pred_path}")
+            if effective_nc:
+                return PageMetrics(
+                    page_id=page_id,
+                    work_id=work_id,
+                    domain=domain,
+                    tier=tier,
+                    s_note=1.0,
+                    s_struct=1.0,
+                    s_expr=1.0,
+                    s_play=1.0,
+                    wfpp=0.0,
+                    transcribe_cost=0.0,
+                    parseable=True,
+                    n_gt=gt_score.total_notes,
+                    n_pred=0,
+                    k_dropped_systems=0,
+                    has_repetition_loop=False,
+                    bsvr=1.0,
+                    m_gt=gt_score.total_measures,
+                    m_pred=0,
+                    paired_anchor_id=paired_anchor_id,
+                    engraver=engraver,
+                    source_type=source_type,
+                    visual_severity=visual_severity,
+                    is_negative_control=True,
+                )
+            return PageMetrics(
+                page_id=page_id,
+                work_id=work_id,
+                domain=domain,
+                tier=tier,
+                s_note=0.0,
+                s_struct=0.0,
+                s_expr=0.0,
+                s_play=0.0,
+                wfpp=gt_tc,
+                transcribe_cost=gt_tc,
+                parseable=True,
+                n_gt=gt_score.total_notes,
+                n_pred=0,
+                k_dropped_systems=0,
+                has_repetition_loop=False,
+                bsvr=0.0,
+                m_gt=gt_score.total_measures,
+                m_pred=0,
+                paired_anchor_id=paired_anchor_id,
+                engraver=engraver,
+                source_type=source_type,
+                visual_severity=visual_severity,
+                is_negative_control=False,
+            )
+        pred_xml = read_musicxml_text(pred_path)
+        return score_musicxml_pair(
+            pred_xml,
+            gt_xml,
+            page_id=page_id,
+            work_id=work_id,
+            domain=domain,
+            tier=tier,
+            paired_anchor_id=paired_anchor_id,
+            engraver=engraver,
+            source_type=source_type,
+            visual_severity=visual_severity,
+            is_negative_control=effective_nc,
+            gt_score=raw_gt,
+        )
+    except Exception:
+        gt_score = _prune_empty_gt_parts(raw_gt)
+        gt_tc = float(sum(_measure_transcribe_cost(m) for m in gt_score.measures))
+        return _make_unparseable_page(
+            page_id=page_id,
+            work_id=work_id,
+            domain=domain,
+            tier=tier,
+            gt_tc=gt_tc,
+            n_gt=gt_score.total_notes,
+            m_gt=gt_score.total_measures,
+            paired_anchor_id=paired_anchor_id,
+            engraver=engraver,
+            source_type=source_type,
+            visual_severity=visual_severity,
+            is_negative_control=effective_nc,
+        )
+
+
 def _cmd_eval_dir(args: argparse.Namespace) -> int:
     manifest_path = pathlib.Path(args.manifest).resolve()
     pred_dir = pathlib.Path(args.pred_dir)
@@ -304,7 +452,7 @@ def _cmd_eval_dir(args: argparse.Namespace) -> int:
     manifest_dir = manifest_path.parent
     records = manifest.get("pages", [])
 
-    page_metrics: list[PageMetrics] = []
+    tasks = []
     for rec in records:
         page_id = str(rec["page_id"])
         work_id = str(rec.get("work_id", page_id))
@@ -328,124 +476,38 @@ def _cmd_eval_dir(args: argparse.Namespace) -> int:
             if rec.get("visual_severity") is not None
             else None
         )
-
         gt_path = _resolve_manifest_gt_path(manifest_dir, manifest, rec, page_id)
-        gt_xml = read_musicxml_text(gt_path)
-        raw_gt = parse_musicxml(gt_xml)
-        gt_score = _prune_empty_gt_parts(raw_gt)
-        gt_tc = float(sum(_measure_transcribe_cost(m) for m in gt_score.measures))
-        effective_nc = is_nc or (gt_score.total_notes == 0 and gt_score.total_measures == 0)
-
-        found = _find_prediction_file(pred_dir, page_id)
-        if found is None:
-            page_metrics.append(
-                _make_unparseable_page(
-                    page_id=page_id,
-                    work_id=work_id,
-                    domain=domain,
-                    tier=tier,
-                    gt_tc=gt_tc,
-                    n_gt=gt_score.total_notes,
-                    m_gt=gt_score.total_measures,
-                    paired_anchor_id=paired_anchor_id,
-                    engraver=engraver,
-                    source_type=source_type,
-                    visual_severity=visual_severity,
-                    is_negative_control=effective_nc,
-                )
+        tasks.append(
+            (
+                page_id,
+                work_id,
+                domain,
+                tier,
+                is_nc,
+                paired_anchor_id,
+                engraver,
+                source_type,
+                visual_severity,
+                gt_path,
+                pred_dir,
             )
-            continue
+        )
 
-        pred_kind, pred_path = found
-        try:
-            if pred_kind in ("empty_json", "abstain"):
-                if pred_kind == "empty_json":
-                    sentinel = json.loads(pred_path.read_text(encoding="utf-8-sig"))
-                    if not isinstance(sentinel, Mapping) or sentinel.get("has_music", False) is not False:
-                        raise ValueError(f"Invalid .empty.json sentinel: {pred_path}")
-                if effective_nc:
-                    pm = PageMetrics(
-                        page_id=page_id,
-                        work_id=work_id,
-                        domain=domain,
-                        tier=tier,
-                        s_note=1.0,
-                        s_struct=1.0,
-                        s_expr=1.0,
-                        s_play=1.0,
-                        wfpp=0.0,
-                        transcribe_cost=0.0,
-                        parseable=True,
-                        n_gt=gt_score.total_notes,
-                        n_pred=0,
-                        k_dropped_systems=0,
-                        has_repetition_loop=False,
-                        bsvr=1.0,
-                        m_gt=gt_score.total_measures,
-                        m_pred=0,
-                        paired_anchor_id=paired_anchor_id,
-                        engraver=engraver,
-                        source_type=source_type,
-                        visual_severity=visual_severity,
-                        is_negative_control=True,
-                    )
-                else:
-                    pm = PageMetrics(
-                        page_id=page_id,
-                        work_id=work_id,
-                        domain=domain,
-                        tier=tier,
-                        s_note=0.0,
-                        s_struct=0.0,
-                        s_expr=0.0,
-                        s_play=0.0,
-                        wfpp=gt_tc,
-                        transcribe_cost=gt_tc,
-                        parseable=True,
-                        n_gt=gt_score.total_notes,
-                        n_pred=0,
-                        k_dropped_systems=0,
-                        has_repetition_loop=False,
-                        bsvr=0.0,
-                        m_gt=gt_score.total_measures,
-                        m_pred=0,
-                        paired_anchor_id=paired_anchor_id,
-                        engraver=engraver,
-                        source_type=source_type,
-                        visual_severity=visual_severity,
-                        is_negative_control=False,
-                    )
-            else:
-                pred_xml = read_musicxml_text(pred_path)
-                pm = score_musicxml_pair(
-                    pred_xml,
-                    gt_xml,
-                    page_id=page_id,
-                    work_id=work_id,
-                    domain=domain,
-                    tier=tier,
-                    paired_anchor_id=paired_anchor_id,
-                    engraver=engraver,
-                    source_type=source_type,
-                    visual_severity=visual_severity,
-                    is_negative_control=effective_nc,
-                )
-        except Exception:
-            pm = _make_unparseable_page(
-                page_id=page_id,
-                work_id=work_id,
-                domain=domain,
-                tier=tier,
-                gt_tc=gt_tc,
-                n_gt=gt_score.total_notes,
-                m_gt=gt_score.total_measures,
-                paired_anchor_id=paired_anchor_id,
-                engraver=engraver,
-                source_type=source_type,
-                visual_severity=visual_severity,
-                is_negative_control=effective_nc,
-            )
-        page_metrics.append(pm)
+    req_workers = getattr(args, "workers", 0)
+    if req_workers < 0:
+        print(f"Error: --workers must be >= 0, got {req_workers}", file=sys.stderr)
+        return 1
+    if req_workers == 0:
+        n_workers = 1 if len(tasks) < 32 else min(os.cpu_count() or 1, 8)
+    else:
+        n_workers = min(req_workers, max(1, len(tasks)))
+
+    if n_workers <= 1 or len(tasks) <= 1:
+        page_metrics: list[PageMetrics] = [_eval_single_page_task(t) for t in tasks]
+    else:
+        chunksize = max(1, len(tasks) // (n_workers * 4))
+        with ProcessPoolExecutor(max_workers=n_workers) as pool:
+            page_metrics = list(pool.map(_eval_single_page_task, tasks, chunksize=chunksize))
 
     strict_missing_tiers = split.startswith("test") and not args.allow_missing_tiers
     report = build_report(
@@ -661,6 +723,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--allow-empty-nc",
         action="store_true",
         help="Allow empty negative-control set to pass NC-Gate.",
+    )
+    p_eval.add_argument(
+        "--workers",
+        type=int,
+        default=0,
+        help="Parallel worker processes for per-page scoring (0 = auto, 1 = sequential).",
     )
     p_eval.set_defaults(func=_cmd_eval_dir)
 

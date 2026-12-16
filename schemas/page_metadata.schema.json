@@ -87,6 +87,16 @@
       "enum": ["<=18c", "19c", "20c_21c", null],
       "description": "Optional historical composition/engraving/manuscript era bucket for era-stratified evaluation."
     },
+    "era_sub_bucket": {
+      "type": ["string", "null"],
+      "enum": ["<=18c", "19c", "early_20c_1900_1959", "contemporary_1960_2026", null],
+      "description": "Optional fine-grained era bucket separating early 20th-century archival material (1900-1959) from contemporary scores/manuscripts (1960-2026)."
+    },
+    "dpi_bucket": {
+      "type": ["string", "null"],
+      "enum": ["dpi_115_145", "dpi_150_185", "dpi_190_240", "dpi_250_300", "dpi_gt_300", null],
+      "description": "Optional source resolution / DPI stratification bucket."
+    },
     "capture_artifacts": {
       "type": "array",
       "items": { "type": "string", "minLength": 1 },
@@ -144,7 +154,232 @@
       "properties": {
         "median": { "type": "number", "minimum": 0 },
         "min": { "type": "number", "minimum": 0 },
-        "max": { "type": "number", "minimum": 0 }
+        "max": { "type": "number", "minimum": 0 },
+        "at_1024_px": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
+    "engraving_variance": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "Optional engraving-layer visual variance metadata (multi-renderer provenance, SMuFL/engraving font family, GT-invariant notational styling, optical rastral proportions, and spacing regime).",
+      "properties": {
+        "engraver_backend": {
+          "type": ["string", "null"],
+          "description": "Normalized engraving/typesetting backend or print-plate origin (e.g., verovio, lilypond, musescore, dorico, sibelius, finale, abc2svg, vexflow, historical_plate, handwritten)."
+        },
+        "music_font_family": {
+          "type": ["string", "null"],
+          "description": "SMuFL or historical engraving music font family (e.g., Bravura, Leland, Emmentaler, Leipzig, Petaluma, MuseJazz, Maestro, Opus)."
+        },
+        "text_font_family": {
+          "type": ["string", "null"],
+          "description": "Primary text/lyric/directive font family or multi-role descriptor."
+        },
+        "print_technology": {
+          "type": ["string", "null"],
+          "enum": [
+            "digital_vector",
+            "movable_type",
+            "pewter_copper_plate",
+            "offset_litho",
+            "letterpress",
+            "musicwriter_typewriter",
+            "photocopy_xerox",
+            "ditto_ozalid",
+            "microfilm_bitonal",
+            "manuscript_direct",
+            null
+          ]
+        },
+        "tuplet_style": {
+          "type": ["string", "null"],
+          "enum": [
+            "bare_beamed",
+            "square_bracket",
+            "curved_arc",
+            "unbroken_outer_digit",
+            "ratio_or_unit",
+            "nested_irrational",
+            "mixed",
+            null
+          ]
+        },
+        "beam_stem_style": {
+          "type": ["string", "null"],
+          "enum": [
+            "standard",
+            "french_beaming",
+            "flat_beam",
+            "steep_romantic",
+            "straight_flag",
+            "syllabic_vocal_flag",
+            "feathered",
+            "mixed",
+            null
+          ]
+        },
+        "barline_bracket_style": {
+          "type": ["string", "null"],
+          "enum": [
+            "standard",
+            "winged_repeat",
+            "four_dot_baroque",
+            "broken_vocal",
+            "mensurstrich",
+            "dashed_editorial",
+            "mixed",
+            null
+          ]
+        },
+        "multirest_style": {
+          "type": ["string", "null"],
+          "enum": [
+            "none",
+            "h_bar_modern",
+            "h_bar_with_range",
+            "church_rest_ladder",
+            "mixed",
+            null
+          ]
+        },
+        "clef_key_variant": {
+          "type": ["string", "null"],
+          "enum": [
+            "standard",
+            "double_g_8vb",
+            "hollow_box_percussion",
+            "h_bar_c_clef",
+            "sans_serif_tab",
+            "octave_doubled_key",
+            "mixed",
+            null
+          ]
+        },
+        "rastral_size_pt": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "Optical rastral / staff-height size in typographic points."
+        },
+        "spacing_regime": {
+          "type": ["string", "null"],
+          "enum": [
+            "standard",
+            "cramped_tutti",
+            "proportional_stretched",
+            "density_driven_hw",
+            "non_uniform_bar_width",
+            "mixed",
+            null
+          ]
+        },
+        "style_tags": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true,
+          "description": "Extensible engraving-layer style tags (e.g., erase_bg_whiteout, curved_roll_arpeggio, textless_pedal_bracket, gesperrt_directives, ghosted_staff_lines, dichromatic_staves)."
+        }
+      }
+    },
+    "writing_medium": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "Optional writing-stage / ink-and-pen variance metadata for handwritten manuscripts and hybrid annotated scores, kept strictly separate from post-writing physical/capture degradation.",
+      "properties": {
+        "implement": {
+          "type": ["string", "null"],
+          "enum": [
+            "quill_iron_gall",
+            "fountain_pen",
+            "ballpoint",
+            "gel_pen",
+            "graphite_pencil",
+            "fineliner",
+            "marker_chisel",
+            "digital_stylus",
+            "mixed",
+            null
+          ]
+        },
+        "nib_profile": {
+          "type": ["string", "null"],
+          "enum": ["hairline", "medium", "chisel_broad", "bold", "variable_pressure", null]
+        },
+        "ink_bleed_or_fade": {
+          "type": ["string", "null"],
+          "enum": ["none", "light", "moderate", "heavy_iron_gall_or_faint_pencil", null]
+        },
+        "substrate": {
+          "type": ["string", "null"],
+          "enum": [
+            "bright_white_modern",
+            "cream_offwhite",
+            "aged_rag_archival",
+            "lined_or_grid_notebook",
+            "spiral_or_3ring_pad",
+            "tablet_or_eink",
+            "pre_printed_manuscript",
+            null
+          ]
+        },
+        "staff_ruling": {
+          "type": ["string", "null"],
+          "enum": ["pre_printed", "rastrum_drawn", "freehand", "mixed", null]
+        }
+      }
+    },
+    "capture_degradation": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "Optional post-writing physical media and imaging/capture degradation metadata, strictly separated from engraving or writing-stage ink variance.",
+      "properties": {
+        "capture_profile": {
+          "type": ["string", "null"],
+          "enum": [
+            "clean_digital",
+            "flatbed_scan",
+            "overhead_library_cradle",
+            "handheld_phone_photo",
+            "photocopy_xerox",
+            "book_gutter_bend",
+            "camera_over_archival_original",
+            "digital_viewer_screenshot",
+            "microfilm_bitonal",
+            null
+          ]
+        },
+        "binding_mode": {
+          "type": ["string", "null"],
+          "enum": [
+            "flat_sheet",
+            "book_gutter_spread",
+            "spiral_wire_o",
+            "three_ring_binder",
+            "marching_lyre_flip_folder",
+            "plastic_sleeve",
+            "tablet_screen",
+            null
+          ]
+        },
+        "jpeg_quality_band": {
+          "type": ["string", "null"],
+          "enum": ["lossless", "q_72_92", "q_65_71", "q_45_64", "q_lt_45", null]
+        },
+        "physical_aging_tags": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true,
+          "description": "Physical paper/media aging tags (e.g., paper_foxing, fold_crease, water_stain, coffee_ring, verso_bleed, tape_seam, iron_gall_corrosion)."
+        },
+        "optics_lighting_tags": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true,
+          "description": "Camera optics, illumination, and display capture tags (e.g., keystone_oblique, page_curl_warp, lens_distortion, motion_blur, defocus_tilt_shift, specular_glare, dual_cct_shadow, led_pwm_banding, screen_moire)."
+        },
+        "polarity": {
+          "type": ["string", "null"],
+          "enum": ["positive_dark_on_light", "inverted_light_on_dark", null]
+        }
       }
     },
     "geometry": {
@@ -219,6 +454,7 @@
       "properties": {
         "source_type": { "type": "string", "minLength": 1 },
         "engraver_or_publisher": { "type": ["string", "null"] },
+        "engraver_backend": { "type": ["string", "null"] },
         "music_font": { "type": ["string", "null"] },
         "writer_id": { "type": ["string", "null"] },
         "capture_device_id": { "type": ["string", "null"] },

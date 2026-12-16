@@ -11,13 +11,19 @@ Provides:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import pathlib
 import random
 import xml.etree.ElementTree as ET
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from .scoring import PageMetrics, build_report
+from .stress import (
+    ImageBuffer,
+    apply_visual_stress,
+    list_visual_stress_presets,
+)
 
 CANARY_STRING = "OMR_NS_V1_CANARY_DO_NOT_TRAIN"
 
@@ -486,3 +492,99 @@ def run_degraded_baseline(
             "parameter_count": 85_000_000,
         },
     )
+
+
+def _make_synthetic_staff_canvas(width: int = 64, height: int = 48) -> ImageBuffer:
+    """Create a deterministic clean synthetic 5-line staff + notehead test canvas."""
+    buf = ImageBuffer(width, height)
+    # Draw 5 horizontal staff lines
+    for staff_y in (12, 17, 22, 27, 32):
+        for x in range(4, width - 4):
+            buf.set_pixel(x, staff_y, (20, 20, 20))
+    # Draw 3 noteheads + vertical stems
+    for cx, cy in ((16, 22), (32, 17), (48, 27)):
+        for dy in range(-2, 3):
+            for dx in range(-2, 3):
+                if dx * dx + dy * dy <= 5:
+                    buf.set_pixel(cx + dx, cy + dy, (15, 15, 15))
+        for sy in range(max(2, cy - 12), cy + 1):
+            buf.set_pixel(cx + 2, sy, (15, 15, 15))
+    return buf
+
+
+def run_visual_stress_pilot_probe(
+    pilot_dir: str | pathlib.Path,
+    *,
+    presets: Sequence[str] | None = None,
+    seed: int = 42,
+    external_cli: str | pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """Run deterministic capture-stage and engraving/ink-stage visual stress probes on the pilot pack.
+
+    Automatically enables the double-aging guard (``source_is_aged=True``) for already-aged
+    archival/handwritten domains (``ALS``, ``HWM``) so capture perturbations never double-age
+    historical manuscripts.
+    """
+    manifest = load_pilot_manifest(pilot_dir)
+    records = manifest.get("pages", [])
+    chosen_presets = (
+        tuple(presets)
+        if presets is not None
+        else (
+            "sheet_music_handheld",
+            "camera_only",
+            "low_dpi_pocket",
+            "hairline_faint_ink",
+            "ghosted_staff_contrast",
+        )
+    )
+    canvas = _make_synthetic_staff_canvas()
+    entries: list[dict[str, Any]] = []
+    stage_counts: dict[str, int] = {"capture": 0, "engraving_ink": 0}
+    double_aging_guarded_count = 0
+
+    for idx, rec in enumerate(records):
+        page_id = str(rec["page_id"])
+        domain = str(rec["domain"])
+        source_is_aged = domain in {"ALS", "HWM"}
+        for p_idx, preset_name in enumerate(chosen_presets):
+            item_seed = seed + idx * 101 + p_idx * 17
+            out_buf, meta = apply_visual_stress(
+                canvas,
+                preset_name,
+                seed=item_seed,
+                external_cli=external_cli,
+                source_is_aged=source_is_aged,
+            )
+            stage = str(meta["perturbation_stage"])
+            stage_counts[stage] = stage_counts.get(stage, 0) + 1
+            if meta.get("double_aging_guarded"):
+                double_aging_guarded_count += 1
+            digest = hashlib.sha256(bytes(out_buf.data)).hexdigest()[:16]
+            entries.append(
+                {
+                    "page_id": page_id,
+                    "domain": domain,
+                    "source_is_aged": source_is_aged,
+                    "preset_name": meta["preset_name"],
+                    "perturbation_stage": stage,
+                    "backend": meta["backend"],
+                    "double_aging_guarded": bool(meta["double_aging_guarded"]),
+                    "dpi_bucket": meta["dpi_bucket"],
+                    "jpeg_quality": meta["jpeg_quality"],
+                    "applied_ops": list(meta["applied_ops"]),
+                    "mean_luminance": round(out_buf.mean_luminance(), 3),
+                    "sha256_prefix": digest,
+                }
+            )
+
+    return {
+        "split": str(manifest.get("split", "dev-v1")),
+        "seed": int(seed),
+        "presets": list(chosen_presets),
+        "available_presets": list(list_visual_stress_presets()),
+        "total_probes": len(entries),
+        "stage_counts": stage_counts,
+        "double_aging_guarded_count": double_aging_guarded_count,
+        "entries": entries,
+    }

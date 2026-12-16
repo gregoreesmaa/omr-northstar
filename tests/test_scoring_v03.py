@@ -325,6 +325,48 @@ class TestV03SchemasAndBackwardCompat(unittest.TestCase):
         v03_manifest = dict(v02_manifest, benchmark_version="0.3.0", pages=[v03_page])
         self.assertEqual(validate_manifest(v03_manifest), [])
 
+    def test_eval_dir_parallel_workers_byte_exact_parity(self) -> None:
+        import tempfile
+        from omr_northstar import cli
+
+        manifest_path = REPO_ROOT / "pilot_dev_v0_1" / "manifest.json"
+        gt_dir = REPO_ROOT / "pilot_dev_v0_1" / "gt"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_seq = pathlib.Path(tmpdir) / "report_seq.json"
+            out_par = pathlib.Path(tmpdir) / "report_par.json"
+            rc_seq = cli.main(
+                [
+                    "eval-dir",
+                    "--manifest",
+                    str(manifest_path),
+                    "--pred-dir",
+                    str(gt_dir),
+                    "--workers",
+                    "1",
+                    "--out",
+                    str(out_seq),
+                ]
+            )
+            rc_par = cli.main(
+                [
+                    "eval-dir",
+                    "--manifest",
+                    str(manifest_path),
+                    "--pred-dir",
+                    str(gt_dir),
+                    "--workers",
+                    "2",
+                    "--out",
+                    str(out_par),
+                ]
+            )
+            self.assertEqual(rc_seq, 0)
+            self.assertEqual(rc_par, 0)
+            self.assertEqual(
+                out_seq.read_text(encoding="utf-8"),
+                out_par.read_text(encoding="utf-8"),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

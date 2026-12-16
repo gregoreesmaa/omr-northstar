@@ -84,6 +84,23 @@ Delivered via the **Multi-Page Sequence Input Contract** (`docs/01-architecture-
 
 ---
 
+## Extended Engraving-Layer & Physical-Capture Stress Axes
+
+Without altering the canonical 9 stress-test family identifiers (`1A`–`3C`), `OMR-NS` expands Pillars 2 and 3 along three high-leverage engraving and physical-capture stress axes that expose visual shortcuts even in high-scoring systems:
+
+1. **Engraving-Layer & Typography Confounders (mapped to `2A` / `2B` / `3A`):**
+   - *Tuplet & Articulation Disambiguation:* Curved slur-arc (`︵ 3 ︵`), bracketless, ratio (`5:4`), note-unit (`3:2♪`), and nested irrational tuplets co-located with fingerings (`1`–`5`), plus white background-knockout boxes around digits and accidentals.
+   - *Historical Print-Technology & Spacing Shifts:* Segmented movable-type staves, pewter punch-and-burin plates, Musicwriter typewriter scores, French beaming, syllabic vocal flagging, non-uniform intra-system bar widths, and density-driven (non-duration-proportional) handwritten spacing that defeats `Δx ↔ Δt` spring-rod shortcuts.
+   - *Literal Printed Rhythmic Errata:* Isolated single-measure printed duration mismatches (`actual_beats != nominal_beats`) testing whether systems preserve literal visual notation without hallucinating phantom rests or shifting downstream measure numbers.
+2. **Staff-vs-Symbol Contrast Decoupling, Polarity & Capture Extremes (mapped to `2B` / `3A`):**
+   - *Decoupled Staff Visibility:* Ghosted/faint staves (`10–25%` local contrast) under dark notation, inverted heavy-staff/faint-notation plates, dichromatic/colored manuscript staves (cyan/green/red/sepia), and inverted light-on-dark polarity (dark-mode tablet viewers, negative microfilm, chalkboard).
+   - *Physical Occlusion & Reprographics:* Thin crossing wire-stand arms, glossy plastic-sleeve specular glare, 3D fold hinges/cockle meshes, rolling-shutter LED PWM banding, multi-generation Xerox/ditto/Ozalid reprographics, and JBIG2/MRC 1-bit staff-line dropout.
+3. **Semantically-Anchored Rehearsal Clutter & Non-CMN Confounders (mapped to `2C` / `3B`):**
+   - *Anchored Performer Markup:* Pencil/crayon circles drawn directly around accidentals, dynamics, and noteheads, bracketed pit cuts (`VI-DE`), taped paper patch inserts, translucent highlighter streaks, and digital-viewer playhead/cursor overlays—all requiring zero false-note leakage.
+   - *Hard Non-CMN Musical Negative Controls:* Jianpu numbered notation, 4-line Gregorian square-note neumes, 6-line historical lute tablature, and chord-grid/lyric-only sheets evaluated under `NC-Gate` (`NMHR = 0%`).
+
+---
+
 ## Pillar 4: Private Parametric Trap Generator & Longevity Rules
 
 1. **Trap-Conditional Scoring (No Dilution):** Every leaderboard entry reports the Worst-Group & Trap-Site Scorecard (`PHR`, `TSR`, `Q4/Q1`, `Non-Music FP`, `Cross-Page Spanner F1`, `French-Score Staff Tracking`).

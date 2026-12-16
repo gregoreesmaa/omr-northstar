@@ -571,29 +571,45 @@ def compute_ns_bootstrap_ci(
             clusters.append((mean_q, len(w_pages), n_cf))
         domain_clusters[d] = clusters
 
+    inv_n_domains = 1.0 / len(DOMAINS)
+    cluster_lists = [domain_clusters[d] for d in DOMAINS]
     rng = random.Random(seed)
+    randrange = rng.randrange
     boot_ns: list[float] = []
+    boot_append = boot_ns.append
     for _ in range(n_boot):
-        s_scores: dict[str, float] = {}
-        s_cfr: dict[str, float] = {}
-        for d in DOMAINS:
-            clusters = domain_clusters[d]
+        prod = 1.0
+        worst_q = 100.0
+        cfr_max = 0.0
+        for clusters in cluster_lists:
             k = len(clusters)
             if k == 0:
-                s_scores[d] = 0.0
-                s_cfr[d] = 1.0
-                continue
-            q_sum = 0.0
-            total_pages = 0
-            total_cf = 0
-            for _ in range(k):
-                mq, npg, ncf = clusters[rng.randrange(k)]
-                q_sum += mq
-                total_pages += npg
-                total_cf += ncf
-            s_scores[d] = q_sum / k
-            s_cfr[d] = total_cf / total_pages
-        boot_ns.append(compute_northstar_score(s_scores, s_cfr).ns_score)
+                q_val = 0.0
+                cfr_val = 1.0
+            else:
+                q_sum = 0.0
+                total_pages = 0
+                total_cf = 0
+                for _ in range(k):
+                    mq, npg, ncf = clusters[randrange(k)]
+                    q_sum += mq
+                    total_pages += npg
+                    total_cf += ncf
+                q_val = q_sum / k
+                if q_val < 0.0:
+                    q_val = 0.0
+                elif q_val > 100.0:
+                    q_val = 100.0
+                cfr_val = total_cf / total_pages
+            prod *= q_val if q_val > 0.1 else 0.1
+            if q_val < worst_q:
+                worst_q = q_val
+            if cfr_val > cfr_max:
+                cfr_max = cfr_val
+        if cfr_max > 1.0:
+            cfr_max = 1.0
+        m_geom = prod ** inv_n_domains
+        boot_append((0.75 * m_geom + 0.25 * worst_q) * (1.0 - 0.50 * cfr_max))
 
     boot_ns.sort()
     alpha = (1.0 - ci) / 2.0

@@ -6,7 +6,10 @@ from __future__ import annotations
 
 import json
 import math
+import pathlib
+import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 
 from omr_northstar.cer import parse_musicxml
@@ -17,8 +20,14 @@ from omr_northstar.decontam import (
     compute_symbolic_8gram_hashes,
 )
 from omr_northstar.stress import (
+    DPI_SCALE_BUCKETS,
+    JPEG_QUALITY_BANDS,
+    ImageBuffer,
+    apply_visual_stress,
     generate_counterfactual_musicxml,
     generate_ostinato_trap_musicxml,
+    get_visual_stress_preset,
+    list_visual_stress_presets,
     score_annotation_invariance,
     score_counterfactual_trap,
     score_multipage_continuity,
@@ -26,6 +35,8 @@ from omr_northstar.stress import (
     score_orientation_invariance,
     score_ostinato_trap,
     score_positional_decay,
+    score_visual_stress_robustness,
+    summarize_visual_stress_by_stage,
 )
 
 
@@ -801,6 +812,200 @@ class TestBlindScrubbingIndex(unittest.TestCase):
             compute_symbolic_8gram_hashes(xml_decimal, n=8),
             compute_symbolic_8gram_hashes(ref_xml, n=8),
         )
+
+
+def _make_test_staff_buffer(width: int = 64, height: int = 48) -> ImageBuffer:
+    """Create a deterministic synthetic 5-line staff + notehead RGB buffer."""
+    buf = ImageBuffer(width, height)
+    for sy in (12, 17, 22, 27, 32):
+        for x in range(4, width - 4):
+            buf.set_pixel(x, sy, (20, 20, 20))
+    for cx, cy in ((18, 22), (34, 17), (48, 27)):
+        for dy in range(-2, 3):
+            for dx in range(-2, 3):
+                if dx * dx + dy * dy <= 5:
+                    buf.set_pixel(cx + dx, cy + dy, (15, 15, 15))
+        for stem_y in range(max(2, cy - 11), cy + 1):
+            buf.set_pixel(cx + 2, stem_y, (15, 15, 15))
+    return buf
+
+
+class TestVisualStressEngine(unittest.TestCase):
+    """Test capture-stage and engraving/ink-stage visual stress presets and scorers."""
+
+    def test_preset_catalog_stages_and_ppm_roundtrip(self) -> None:
+        capture_presets = list_visual_stress_presets(stage="capture")
+        engraving_presets = list_visual_stress_presets(stage="engraving_ink")
+        all_presets = list_visual_stress_presets()
+
+        self.assertGreaterEqual(len(capture_presets), 7)
+        self.assertGreaterEqual(len(engraving_presets), 4)
+        self.assertEqual(set(all_presets), set(capture_presets) | set(engraving_presets))
+        self.assertEqual(set(capture_presets) & set(engraving_presets), set())
+
+        for name in capture_presets:
+            self.assertEqual(get_visual_stress_preset(name).perturbation_stage, "capture")
+        for name in engraving_presets:
+            self.assertEqual(get_visual_stress_preset(name).perturbation_stage, "engraving_ink")
+
+        with self.assertRaises(ValueError):
+            list_visual_stress_presets(stage="invalid_stage")
+        with self.assertRaises(KeyError):
+            get_visual_stress_preset("does_not_exist")
+
+        buf = _make_test_staff_buffer()
+        roundtripped = ImageBuffer.from_ppm_bytes(buf.to_ppm_bytes())
+        self.assertEqual(buf, roundtripped)
+
+    def test_all_presets_deterministic_and_bounds_compliant(self) -> None:
+        buf = _make_test_staff_buffer()
+        for name in list_visual_stress_presets():
+            spec = get_visual_stress_preset(name)
+            out1, meta1 = apply_visual_stress(buf, name, seed=123)
+            out2, meta2 = apply_visual_stress(buf, name, seed=123)
+
+            self.assertIsInstance(out1, ImageBuffer)
+            self.assertEqual(out1, out2, f"Preset {name} must be deterministic for fixed seed")
+            self.assertEqual(meta1, meta2)
+            self.assertEqual(meta1["preset_name"], name)
+            self.assertEqual(meta1["perturbation_stage"], spec.perturbation_stage)
+            self.assertEqual(meta1["backend"], "builtin_python")
+            self.assertGreater(len(meta1["applied_ops"]), 0)
+            self.assertNotEqual(out1, buf, f"Preset {name} must visibly perturb the image")
+
+            if spec.dpi_bucket is not None:
+                lo_dpi, hi_dpi, _ = DPI_SCALE_BUCKETS[spec.dpi_bucket]
+                self.assertGreaterEqual(meta1["effective_dpi"], lo_dpi)
+                self.assertLessEqual(meta1["effective_dpi"], hi_dpi)
+            if spec.jpeg_band is not None:
+                lo_q, hi_q = JPEG_QUALITY_BANDS[spec.jpeg_band]
+                self.assertGreaterEqual(meta1["jpeg_quality"], lo_q)
+                self.assertLessEqual(meta1["jpeg_quality"], hi_q)
+
+        # Distinct seeds produce distinct outputs on stochastic capture presets
+        s1, _ = apply_visual_stress(buf, "sheet_music_handheld", seed=1)
+        s2, _ = apply_visual_stress(buf, "sheet_music_handheld", seed=2)
+        self.assertNotEqual(s1, s2)
+
+    def test_double_aging_guard_and_engraving_stage_physics(self) -> None:
+        buf = _make_test_staff_buffer()
+
+        # Already-aged manuscript passed into archival_flatbed must skip paper aging & verso bleed
+        _, meta_aged = apply_visual_stress(
+            buf, "archival_flatbed", seed=42, source_is_aged=True
+        )
+        self.assertTrue(meta_aged["double_aging_guarded"])
+        self.assertTrue(meta_aged["skip_paper_aging"])
+        self.assertTrue(meta_aged["skip_ink_degrade"])
+        self.assertNotIn("paper_tone_mottling", meta_aged["applied_ops"])
+        self.assertNotIn("verso_bleed", meta_aged["applied_ops"])
+
+        # camera_only natively skips paper aging without needing guard intervention
+        _, meta_cam = apply_visual_stress(
+            buf, "camera_only", seed=42, source_is_aged=True
+        )
+        self.assertFalse(meta_cam["double_aging_guarded"])
+        self.assertTrue(meta_cam["skip_paper_aging"])
+        self.assertTrue(meta_cam["skip_ink_degrade"])
+
+        # Hairline faint ink lightens image vs heavy bold ink darkens image
+        faint_buf, _ = apply_visual_stress(buf, "hairline_faint_ink", seed=42)
+        bold_buf, _ = apply_visual_stress(buf, "heavy_bold_ink", seed=42)
+        self.assertGreater(faint_buf.mean_luminance(), buf.mean_luminance())
+        self.assertLess(bold_buf.mean_luminance(), buf.mean_luminance())
+
+        # Ghosted staff contrast attenuates isolated staff-line pixels while preserving noteheads
+        ghost_buf, ghost_meta = apply_visual_stress(buf, "ghosted_staff_contrast", seed=42)
+        self.assertGreaterEqual(ghost_meta["params"]["detected_staff_rows"], 5)
+        self.assertGreater(ghost_meta["params"]["attenuated_staff_pixels"], 0)
+        # Isolated staff pixel at (8, 12) should be significantly lighter than notehead center (18, 22)
+        staff_lum = sum(ghost_buf.get_pixel(8, 12)) / 3.0
+        note_lum = sum(ghost_buf.get_pixel(18, 22)) / 3.0
+        self.assertGreater(staff_lum, note_lum + 80.0)
+
+    def test_external_cli_fallback_and_hook(self) -> None:
+        buf = _make_test_staff_buffer()
+
+        # Missing external CLI gracefully falls back when require_external=False
+        out_fb, meta_fb = apply_visual_stress(
+            buf,
+            "sheet_music_handheld",
+            seed=7,
+            external_cli="nonexistent-photo-degrade-binary-xyz",
+            require_external=False,
+        )
+        self.assertIsInstance(out_fb, ImageBuffer)
+        self.assertEqual(meta_fb["backend"], "builtin_python")
+        self.assertEqual(meta_fb["external_fallback_reason"], "binary_not_found")
+
+        # Missing external CLI raises FileNotFoundError when require_external=True
+        with self.assertRaises(FileNotFoundError):
+            apply_visual_stress(
+                buf,
+                "sheet_music_handheld",
+                seed=7,
+                external_cli="nonexistent-photo-degrade-binary-xyz",
+                require_external=True,
+            )
+
+        # Mocked external CLI delegation on a PPM file path
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            in_ppm = tmp / "page.ppm"
+            in_ppm.write_bytes(buf.to_ppm_bytes())
+            fake_out = tmp / "page_degraded.ppm"
+            fake_out.write_bytes(buf.to_ppm_bytes())
+
+            with (
+                mock.patch("omr_northstar.stress._resolve_external_cli", return_value="/usr/bin/photo-degrade"),
+                mock.patch(
+                    "omr_northstar.stress._run_external_degrader_cli",
+                    return_value=(fake_out, {"command": ["photo-degrade"], "out_dir": str(tmp)}),
+                ) as mock_run,
+            ):
+                out_path, meta_ext = apply_visual_stress(
+                    in_ppm,
+                    "book_gutter_bend",
+                    seed=11,
+                    external_cli="photo-degrade",
+                )
+                self.assertEqual(mock_run.call_count, 1)
+                self.assertEqual(out_path, fake_out)
+                self.assertEqual(meta_ext["backend"], "external_cli")
+                self.assertEqual(meta_ext["perturbation_stage"], "capture")
+                self.assertEqual(meta_ext["external_profile"], "BookGutterBend")
+
+    def test_visual_stress_robustness_scorer_and_stage_summary(self) -> None:
+        r_cap_ok = score_visual_stress_robustness(
+            0.96, 0.92, perturbation_stage="capture", preset_name="sheet_music_handheld"
+        )
+        r_cap_fail = score_visual_stress_robustness(
+            0.96, 0.88, perturbation_stage="capture", preset_name="low_dpi_pocket"
+        )
+        r_eng_ok = score_visual_stress_robustness(
+            0.96, 0.94, perturbation_stage="engraving_ink", preset_name="hairline_faint_ink"
+        )
+        self.assertTrue(r_cap_ok.passed)
+        self.assertFalse(r_cap_fail.passed)
+        self.assertTrue(r_eng_ok.passed)
+
+        summary = summarize_visual_stress_by_stage([r_cap_ok, r_cap_fail, r_eng_ok])
+        self.assertEqual(summary["total_count"], 3)
+        self.assertFalse(summary["all_passed"])
+        self.assertEqual(summary["by_stage"]["capture"]["count"], 2)
+        self.assertEqual(summary["by_stage"]["capture"]["passed_count"], 1)
+        self.assertEqual(summary["by_stage"]["capture"]["worst_preset"], "low_dpi_pocket")
+        self.assertEqual(summary["by_stage"]["engraving_ink"]["count"], 1)
+        self.assertAlmostEqual(summary["by_stage"]["engraving_ink"]["pass_rate"], 1.0)
+
+        with self.assertRaises(ValueError):
+            score_visual_stress_robustness(
+                0.95, 0.90, perturbation_stage="bad_stage", preset_name="x"
+            )
+        with self.assertRaises(ValueError):
+            score_visual_stress_robustness(
+                math.nan, 0.90, perturbation_stage="capture", preset_name="x"
+            )
 
 
 if __name__ == "__main__":

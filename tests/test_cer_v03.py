@@ -427,6 +427,56 @@ class TestCERV03ParsersAndMetrics(unittest.TestCase):
         res_game = align_and_score_cer(score, parse_musicxml(full_gt_xml))
         self.assertLess(res_game.bsvr, 1.0)
 
+    def test_preparsed_gt_and_fast_sounding_counts_bit_exact_parity(self) -> None:
+        from omr_northstar.cer import _extract_sounding_event_counts
+
+        gt_xml = _wrap_score(
+            '<part id="P1">'
+            '<measure number="1"><attributes><divisions>2</divisions><staves>2</staves>'
+            "<time><beats>4</beats><beat-type>4</beat-type></time>"
+            '<clef number="1"><sign>G</sign><line>2</line></clef>'
+            '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>'
+            + _note("C", 5, 4, voice="1", staff=1)
+            + _note("E", 5, 4, voice="1", staff=1, tremolo=("single", 2))
+            + "<backup><duration>8</duration></backup>"
+            + _note("C", 3, 8, voice="2", staff=2, notehead="diamond")
+            + "</measure>"
+            '<measure number="2">'
+            + _note("G", 4, 8, voice="1", staff=1)
+            + "<backup><duration>8</duration></backup>"
+            + _note("G", 2, 8, voice="2", staff=2)
+            + "</measure></part>"
+        )
+        raw_gt = parse_musicxml(gt_xml)
+
+        # Parseable prediction parity
+        pm_raw = score_musicxml_pair(
+            gt_xml, gt_xml, page_id="p1", work_id="w1", domain="CDR", tier="T2"
+        )
+        pm_pre = score_musicxml_pair(
+            gt_xml, gt_xml, page_id="p1", work_id="w1", domain="CDR", tier="T2", gt_score=raw_gt
+        )
+        self.assertEqual(pm_raw, pm_pre)
+
+        # Unparseable prediction parity
+        pm_bad_raw = score_musicxml_pair(
+            "<not-valid-xml", gt_xml, page_id="p2", work_id="w1", domain="CDR", tier="T2"
+        )
+        pm_bad_pre = score_musicxml_pair(
+            "<not-valid-xml", gt_xml, page_id="p2", work_id="w1", domain="CDR", tier="T2", gt_score=raw_gt
+        )
+        self.assertEqual(pm_bad_raw, pm_bad_pre)
+
+        # Fast sounding event count dict matches _extract_sounding_events Counter exactly
+        ev_counter = _extract_sounding_events(raw_gt)
+        ev_fast, ev_tot = _extract_sounding_event_counts(raw_gt)
+        self.assertEqual(ev_tot, sum(ev_counter.values()))
+        reconstructed = {
+            (m, on.numerator, on.denominator, d.numerator, d.denominator): c
+            for (m, on, d), c in ev_counter.items()
+        }
+        self.assertEqual(ev_fast, reconstructed)
+
 
 if __name__ == "__main__":
     unittest.main()
