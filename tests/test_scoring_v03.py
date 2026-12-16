@@ -10,6 +10,7 @@ from omr_northstar.scoring import (
     CF_REASON_KEYS,
     PageMetrics,
     build_report,
+    compute_engraving_variance_breakdown,
     compute_page_quality,
     compute_paired_deltas,
 )
@@ -44,6 +45,10 @@ def _make_page(
     s_expr_text: float | None = None,
     source_type: str | None = None,
     visual_severity: str | None = None,
+    is_negative_control: bool = False,
+    engraving_variance: dict | None = None,
+    dpi_bucket: str | None = None,
+    tuplet_f1: float | None = None,
 ) -> PageMetrics:
     return PageMetrics(
         page_id=page_id,
@@ -70,6 +75,10 @@ def _make_page(
         s_expr_text=s_expr_text,
         source_type=source_type,
         visual_severity=visual_severity,
+        is_negative_control=is_negative_control,
+        engraving_variance=engraving_variance,
+        dpi_bucket=dpi_bucket,
+        tuplet_f1=tuplet_f1,
     )
 
 
@@ -366,6 +375,170 @@ class TestV03SchemasAndBackwardCompat(unittest.TestCase):
                 out_seq.read_text(encoding="utf-8"),
                 out_par.read_text(encoding="utf-8"),
             )
+
+
+class TestEngravingVarianceBreakdown(unittest.TestCase):
+    """Verify strictly additive per-tuplet-style and per-engraving-style invariance reporting."""
+
+    def test_v03_report_without_engraving_variance_omits_breakdown(self) -> None:
+        pages = [
+            _make_page(f"p_{d}", work_id=f"w_{d}", domain=d, engraver="MuseScore 4")
+            for d in ("CDR", "ALS", "RWP", "HWM")
+        ]
+        # Negative-control page with engraving_variance must NOT trigger breakdown
+        pages.append(
+            _make_page(
+                "nc_ev",
+                work_id="w_nc",
+                domain="CDR",
+                tier="T0",
+                n_gt=0,
+                n_pred=0,
+                m_gt=0,
+                m_pred=0,
+                transcribe_cost=0.0,
+                wfpp=0.0,
+                is_negative_control=True,
+                engraving_variance={"tuplet_style": "curved_slur_arc", "engraver_backend": "lilypond"},
+                dpi_bucket="dpi_190_240",
+            )
+        )
+        self.assertIsNone(compute_engraving_variance_breakdown(pages))
+        rep = build_report(pages, system_name="v03-legacy", n_boot=20)
+        self.assertNotIn("engraving_variance_breakdown", rep)
+        self.assertEqual(validate_report(rep), [])
+
+    def test_from_dict_engraving_variance_and_dpi_bucket(self) -> None:
+        base = {
+            "page_id": "p_base",
+            "domain": "CDR",
+            "s_note": 0.90,
+            "s_struct": 0.90,
+            "s_expr": 0.90,
+            "wfpp": 4.0,
+            "transcribe_cost": 100.0,
+        }
+        pm_plain = PageMetrics.from_dict(base)
+        self.assertIsNone(pm_plain.engraving_variance)
+        self.assertIsNone(pm_plain.dpi_bucket)
+        self.assertIsNone(pm_plain.tuplet_f1)
+
+        enriched = dict(
+            base,
+            page_id="p_ev",
+            engraving_variance={
+                "engraver_backend": "lilypond",
+                "tuplet_style": "curved_slur_arc",
+                "style_tags": ["M0_curved_slur_triplet", "E2_french_beaming"],
+            },
+            dpi_bucket="dpi_190_240",
+            tuplet_f1=0.52,
+        )
+        pm_ev = PageMetrics.from_dict(enriched)
+        self.assertEqual(pm_ev.engraving_variance["tuplet_style"], "curved_slur_arc")
+        self.assertEqual(pm_ev.dpi_bucket, "dpi_190_240")
+        self.assertAlmostEqual(pm_ev.tuplet_f1, 0.52, places=4)
+
+    def test_engraving_variance_breakdown_detects_tuplet_style_drop(self) -> None:
+        pages = [
+            _make_page(
+                "p_beamed_1",
+                work_id="w1",
+                domain="CDR",
+                s_note=0.95,
+                tuplet_f1=0.96,
+                engraving_variance={
+                    "tuplet_style": "beamed_bare",
+                    "engraver_backend": "musescore",
+                    "style_tags": ["M0_standard_triplet", "E1_modern_beaming"],
+                },
+                dpi_bucket="dpi_250_300",
+            ),
+            _make_page(
+                "p_curved_1",
+                work_id="w2",
+                domain="ALS",
+                s_note=0.55,
+                tuplet_f1=0.45,
+                engraving_variance={
+                    "tuplet_style": "curved_slur_arc",
+                    "engraver_backend": "lilypond",
+                    "style_tags": ["M0_curved_slur_triplet", "M0_curved_slur_triplet", "E3_romantic_slur"],
+                },
+                dpi_bucket="dpi_150_185",
+            ),
+            _make_page(
+                "p_ratio_1",
+                work_id="w3",
+                domain="RWP",
+                s_note=0.60,
+                tuplet_f1=0.50,
+                engraving_variance={
+                    "tuplet_style": "ratio_3_2",
+                    "engraver_backend": "verovio",
+                    "style_tags": ["M1_ratio_tuplet", "E3_romantic_slur"],
+                },
+                dpi_bucket="dpi_150_185",
+            ),
+            _make_page(
+                "p_hwm_1",
+                work_id="w4",
+                domain="HWM",
+                s_note=0.85,
+                tuplet_f1=0.80,
+                engraving_variance={
+                    "tuplet_style": "beamed_bare",
+                    "engraver_backend": "handwritten",
+                    "style_tags": ["M0_standard_triplet"],
+                },
+                dpi_bucket="dpi_250_300",
+            ),
+        ]
+
+        rep = build_report(pages, system_name="tuplet-variance-test", n_boot=20)
+        self.assertEqual(validate_report(rep), [])
+        self.assertIn("engraving_variance_breakdown", rep)
+        evb = rep["engraving_variance_breakdown"]
+
+        # Parity between calling directly with PageMetrics vs PageScoreResult
+        direct_pm = compute_engraving_variance_breakdown(pages)
+        direct_res = compute_engraving_variance_breakdown([compute_page_quality(p) for p in pages])
+        self.assertEqual(evb, direct_pm)
+        self.assertEqual(evb, direct_res)
+
+        # by_tuplet_style: beamed_bare mean=(0.95+0.85)/2=0.90, curved_slur_arc=0.55, ratio_3_2=0.60
+        by_ts = evb["by_tuplet_style"]
+        self.assertEqual(by_ts["beamed_bare"]["count"], 2)
+        self.assertAlmostEqual(by_ts["beamed_bare"]["mean_f1"], 0.90, places=4)
+        self.assertAlmostEqual(by_ts["beamed_bare"]["mean_s_note"], 0.90, places=4)
+        self.assertAlmostEqual(by_ts["beamed_bare"]["mean_tuplet_f1"], 0.88, places=4)
+        self.assertEqual(by_ts["curved_slur_arc"]["count"], 1)
+        self.assertAlmostEqual(by_ts["curved_slur_arc"]["mean_f1"], 0.55, places=4)
+        self.assertAlmostEqual(by_ts["curved_slur_arc"]["mean_tuplet_f1"], 0.45, places=4)
+        self.assertEqual(by_ts["ratio_3_2"]["count"], 1)
+        self.assertAlmostEqual(by_ts["ratio_3_2"]["mean_f1"], 0.60, places=4)
+
+        # delta_tuplet_style = 0.90 - 0.55 = 0.35; delta_tuplet_f1 = 0.88 - 0.45 = 0.43
+        self.assertAlmostEqual(evb["delta_tuplet_style"], 0.35, places=4)
+        self.assertAlmostEqual(evb["delta_tuplet_f1"], 0.43, places=4)
+
+        # by_engraver_backend: max=musescore(0.95), min=lilypond(0.55) -> delta=0.40
+        by_eb = evb["by_engraver_backend"]
+        self.assertEqual(set(by_eb.keys()), {"musescore", "lilypond", "verovio", "handwritten"})
+        self.assertAlmostEqual(evb["delta_engraver_backend"], 0.40, places=4)
+
+        # by_style_tag: deduplicated per page
+        by_tag = evb["by_style_tag"]
+        self.assertEqual(by_tag["M0_curved_slur_triplet"]["count"], 1)
+        self.assertEqual(by_tag["E3_romantic_slur"]["count"], 2)
+        self.assertAlmostEqual(by_tag["E3_romantic_slur"]["mean_s_note"], 0.575, places=4)
+
+        # by_dpi_bucket
+        by_dpi = evb["by_dpi_bucket"]
+        self.assertEqual(by_dpi["dpi_250_300"]["count"], 2)
+        self.assertAlmostEqual(by_dpi["dpi_250_300"]["mean_s_note"], 0.90, places=4)
+        self.assertEqual(by_dpi["dpi_150_185"]["count"], 2)
+        self.assertAlmostEqual(by_dpi["dpi_150_185"]["mean_s_note"], 0.575, places=4)
 
 
 if __name__ == "__main__":

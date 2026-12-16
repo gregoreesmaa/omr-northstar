@@ -2029,3 +2029,1425 @@ def summarize_visual_stress_by_stage(
         "all_passed": all(r.passed for r in results),
         "by_stage": by_stage,
     }
+
+
+# ---------------------------------------------------------------------------
+# Parametric Tuplet & Engraving-Micro-Variance Invariance Stress Suite
+# ---------------------------------------------------------------------------
+
+TUPLET_STYLE_VARIANTS: tuple[dict[str, Any], ...] = (
+    {
+        "name": "beamed_bare",
+        "family": "M0_tuplets",
+        "description": (
+            "Bare numeral on beamed tuplets (no bracket), standard bracket on "
+            "unbeamed tuplets, beam-side placement."
+        ),
+        "pure_style_equivalent": True,
+        "tuplet_attrs": {
+            "beamed_bracket": "no",
+            "unbeamed_bracket": "yes",
+            "show_number": "actual",
+            "show_type": "none",
+            "line_shape": "straight",
+            "placement": "above",
+        },
+        "simile_omit_after": None,
+        "fingering_placement": "below",
+        "renderer_hints": {
+            "inside_staff": False,
+            "unbroken_bracket_outer_digit": False,
+            "white_knockout_box": False,
+            "curved_slur_arc": False,
+        },
+    },
+    {
+        "name": "beamed_square_bracket",
+        "family": "M0_tuplets",
+        "description": (
+            "Forced square bracket on both beamed and unbeamed tuplets with "
+            "plain actual numeral."
+        ),
+        "pure_style_equivalent": True,
+        "tuplet_attrs": {
+            "beamed_bracket": "yes",
+            "unbeamed_bracket": "yes",
+            "show_number": "actual",
+            "show_type": "none",
+            "line_shape": "straight",
+            "placement": "above",
+        },
+        "simile_omit_after": None,
+        "fingering_placement": "below",
+        "renderer_hints": {
+            "inside_staff": False,
+            "unbroken_bracket_outer_digit": False,
+            "white_knockout_box": False,
+            "curved_slur_arc": False,
+        },
+    },
+    {
+        "name": "curved_slur_arc",
+        "family": "M0_tuplets",
+        "description": (
+            "Curved slur-arc tuplet bracket (line-shape='curved') testing "
+            "disambiguation between phrase slurs and tuplet arcs."
+        ),
+        "pure_style_equivalent": True,
+        "tuplet_attrs": {
+            "beamed_bracket": "yes",
+            "unbeamed_bracket": "yes",
+            "show_number": "actual",
+            "show_type": "none",
+            "line_shape": "curved",
+            "placement": "above",
+        },
+        "simile_omit_after": None,
+        "fingering_placement": "below",
+        "renderer_hints": {
+            "inside_staff": False,
+            "unbroken_bracket_outer_digit": False,
+            "white_knockout_box": False,
+            "curved_slur_arc": True,
+        },
+    },
+    {
+        "name": "ratio_3_2_bracket",
+        "family": "M0_tuplets",
+        "description": (
+            "Explicit ratio numerals (3:2, 5:4, 6:4, 7:4 via show-number='both') "
+            "with straight brackets."
+        ),
+        "pure_style_equivalent": True,
+        "tuplet_attrs": {
+            "beamed_bracket": "yes",
+            "unbeamed_bracket": "yes",
+            "show_number": "both",
+            "show_type": "none",
+            "line_shape": "straight",
+            "placement": "above",
+        },
+        "simile_omit_after": None,
+        "fingering_placement": "below",
+        "renderer_hints": {
+            "inside_staff": False,
+            "unbroken_bracket_outer_digit": False,
+            "white_knockout_box": False,
+            "curved_slur_arc": False,
+        },
+    },
+    {
+        "name": "note_unit_3_2",
+        "family": "M0_tuplets",
+        "description": (
+            "Explicit ratio with note-unit glyphs (e.g. 3:2 with eighth/16th "
+            "note icons via show-number='both' and show-type='both')."
+        ),
+        "pure_style_equivalent": True,
+        "tuplet_attrs": {
+            "beamed_bracket": "yes",
+            "unbeamed_bracket": "yes",
+            "show_number": "both",
+            "show_type": "both",
+            "line_shape": "straight",
+            "placement": "above",
+        },
+        "simile_omit_after": None,
+        "fingering_placement": "below",
+        "renderer_hints": {
+            "inside_staff": False,
+            "unbroken_bracket_outer_digit": False,
+            "white_knockout_box": False,
+            "curved_slur_arc": False,
+            "note_unit_glyph": True,
+        },
+    },
+    {
+        "name": "notehead_side_inside_staff",
+        "family": "M0_tuplets",
+        "description": (
+            "Tuplet numeral and bracket placed on the notehead side and tucked "
+            "inside the staff lines (placement='below')."
+        ),
+        "pure_style_equivalent": True,
+        "tuplet_attrs": {
+            "beamed_bracket": "no",
+            "unbeamed_bracket": "yes",
+            "show_number": "actual",
+            "show_type": "none",
+            "line_shape": "straight",
+            "placement": "below",
+        },
+        "simile_omit_after": None,
+        "fingering_placement": "above",
+        "renderer_hints": {
+            "inside_staff": True,
+            "notehead_side": True,
+            "unbroken_bracket_outer_digit": False,
+            "white_knockout_box": False,
+            "curved_slur_arc": False,
+        },
+    },
+    {
+        "name": "nested_irrational_5_4_7_4",
+        "family": "M0_tuplets",
+        "description": (
+            "Explicit bracketed irrational/compound tuplet styling (5:4, 6:4, "
+            "7:4, mixed quarter+eighth 3:2) with unbroken outer-digit brackets."
+        ),
+        "pure_style_equivalent": True,
+        "tuplet_attrs": {
+            "beamed_bracket": "yes",
+            "unbeamed_bracket": "yes",
+            "show_number": "both",
+            "show_type": "none",
+            "line_shape": "straight",
+            "placement": "above",
+        },
+        "simile_omit_after": None,
+        "fingering_placement": "below",
+        "renderer_hints": {
+            "inside_staff": False,
+            "unbroken_bracket_outer_digit": True,
+            "white_knockout_box": False,
+            "curved_slur_arc": False,
+            "highlight_irrational_ratios": True,
+        },
+    },
+    {
+        "name": "simile_omitted_consecutive",
+        "family": "M0_tuplets",
+        "description": (
+            "Simile omission of visual tuplet numeral and bracket on the 3rd+ "
+            "consecutive identical beamed triplet while preserving exact "
+            "musical <time-modification>."
+        ),
+        "pure_style_equivalent": True,
+        "tuplet_attrs": {
+            "beamed_bracket": "no",
+            "unbeamed_bracket": "yes",
+            "show_number": "actual",
+            "show_type": "none",
+            "line_shape": "straight",
+            "placement": "above",
+        },
+        "simile_omit_after": 2,
+        "fingering_placement": "below",
+        "renderer_hints": {
+            "inside_staff": False,
+            "unbroken_bracket_outer_digit": False,
+            "white_knockout_box": False,
+            "curved_slur_arc": False,
+            "simile_omit_after": 2,
+        },
+    },
+    {
+        "name": "fingering_colocation_trap",
+        "family": "M0_tuplets",
+        "description": (
+            "Fingering numerals (1-5, including '3') co-located on the same "
+            "side as beamed tuplet numerals and non-tuplet beamed groups to "
+            "catch fingering-vs-triplet confusion."
+        ),
+        "pure_style_equivalent": True,
+        "tuplet_attrs": {
+            "beamed_bracket": "no",
+            "unbeamed_bracket": "yes",
+            "show_number": "actual",
+            "show_type": "none",
+            "line_shape": "straight",
+            "placement": "above",
+        },
+        "simile_omit_after": None,
+        "fingering_placement": "above",
+        "renderer_hints": {
+            "inside_staff": False,
+            "unbroken_bracket_outer_digit": False,
+            "white_knockout_box": False,
+            "curved_slur_arc": False,
+            "fingering_same_side_as_tuplet": True,
+        },
+    },
+    {
+        "name": "white_knockout_box",
+        "family": "M0_tuplets",
+        "description": (
+            "Unbroken straight tuplet bracket with an opaque white knockout "
+            "background box behind the numeral (and outer-digit offset option)."
+        ),
+        "pure_style_equivalent": True,
+        "tuplet_attrs": {
+            "beamed_bracket": "yes",
+            "unbeamed_bracket": "yes",
+            "show_number": "actual",
+            "show_type": "none",
+            "line_shape": "straight",
+            "placement": "above",
+        },
+        "simile_omit_after": None,
+        "fingering_placement": "below",
+        "renderer_hints": {
+            "inside_staff": False,
+            "unbroken_bracket_outer_digit": True,
+            "white_knockout_box": True,
+            "curved_slur_arc": False,
+        },
+    },
+)
+
+_TUPLET_STYLE_VARIANT_MAP: dict[str, dict[str, Any]] = {
+    v["name"]: v for v in TUPLET_STYLE_VARIANTS
+}
+
+ENGRAVING_MICRO_FAMILIES: dict[str, dict[str, Any]] = {
+    "M0_tuplets": {
+        "id": "M0",
+        "name": "M0_tuplets",
+        "description": (
+            "Tuplet bracket geometry, curved slur-arcs, ratio/note-unit labels, "
+            "inside-staff placement, white knockout boxes, simile omissions, "
+            "irrational 5:4/7:4 ratios, and fingering 1-5 co-location traps."
+        ),
+        "has_musicxml_generator": True,
+        "parameters": {
+            "bracket_mode": ("auto", "forced_square", "none", "curved_slur_arc", "unbroken_outer_digit"),
+            "label_mode": ("actual", "ratio_both", "note_unit_both", "simile_omitted"),
+            "placement": ("beam_side", "notehead_side", "inside_staff"),
+            "white_knockout_box": (False, True),
+            "fingering_colocation": (False, True),
+            "ratios": ("3:2", "5:4", "6:4", "7:4"),
+        },
+        "invariance_contract": "Pure-style tuplet variants must preserve identical musical CER.",
+    },
+    "M1_beams_flags_tremolos": {
+        "id": "M1",
+        "name": "M1_beams_flags_tremolos",
+        "description": (
+            "French beaming (stems stop at outermost beam), straight vs curved "
+            "flags, beam-over-rest stemlets, feathered beams, and single/two-note "
+            "tremolo slash geometry."
+        ),
+        "has_musicxml_generator": True,
+        "parameters": {
+            "beaming_style": ("standard", "french_beaming", "kneed_cross_staff"),
+            "flag_style": ("curved_classical", "straight_modern"),
+            "beam_over_rest_stemlets": (False, True),
+            "feathered_beam": ("none", "accel", "rit"),
+            "tremolo_slash_style": ("detached_diagonal", "attached_beam", "unmeasured"),
+        },
+        "invariance_contract": "Beaming, flag, and tremolo micro-styles must not alter rhythm or tremolo counts.",
+    },
+    "M2_slurs_ties_hairpins_gliss": {
+        "id": "M2",
+        "name": "M2_slurs_ties_hairpins_gliss",
+        "description": (
+            "Cubic Bezier vs shouldered slurs, dashed/dotted editorial slurs, "
+            "nested phrase slurs, cross-barline ties, niente hairpins, and wavy "
+            "vs straight glissando/portamento lines."
+        ),
+        "has_musicxml_generator": True,
+        "parameters": {
+            "slur_curve_profile": ("classical_cubic", "high_shoulder", "flat_arch"),
+            "slur_line_type": ("solid", "dashed", "dotted"),
+            "hairpin_aperture_sp": (1.0, 1.5, 2.0),
+            "hairpin_niente_circle": (False, True),
+            "glissando_line_type": ("wavy", "solid", "dashed"),
+        },
+        "invariance_contract": "Spanner curvature and dash styling must preserve slur, tie, wedge, and glissando parity.",
+    },
+    "M3_clefs_meters_barlines": {
+        "id": "M3",
+        "name": "M3_clefs_meters_barlines",
+        "description": (
+            "Numeric 4/4 & 2/2 vs common/cut C/alla-breve symbols, hollow-box vs "
+            "two-bar percussion clefs, alto/tenor/octave clefs, and Baroque "
+            "winged/4-dot repeat barlines."
+        ),
+        "has_musicxml_generator": True,
+        "parameters": {
+            "meter_symbol": ("numeric", "common_cut", "large_between_staves"),
+            "percussion_clef_glyph": ("two_vertical_bars", "hollow_rectangle_box"),
+            "repeat_barline_style": ("standard_2dot", "baroque_winged_curved", "baroque_4dot"),
+            "clef_change_scale": (0.66, 0.75, 0.85),
+        },
+        "invariance_contract": "Allographic clefs, meters, and repeat barlines must preserve exact structural context.",
+    },
+    "M4_rests_multirests_voltas": {
+        "id": "M4",
+        "name": "M4_rests_multirests_voltas",
+        "description": (
+            "Classical reversed-hook quarter rests vs modern squiggle, church "
+            "rests, H-bar vs old-style multimeasure rests, and open vs closed "
+            "1st/2nd volta brackets."
+        ),
+        "has_musicxml_generator": True,
+        "parameters": {
+            "quarter_rest_glyph": ("modern_squiggle", "classical_reversed_hook"),
+            "multirest_style": ("h_bar_modern", "church_rest_stack"),
+            "volta_hook_style": ("closed_1st_open_2nd", "closed_both", "dotted_bracket"),
+        },
+        "invariance_contract": "Rest allographs, multirests, and volta hook styles must preserve measure alignment and beat sums.",
+    },
+    "M5_accidentals_key_sigs": {
+        "id": "M5",
+        "name": "M5_accidentals_key_sigs",
+        "description": (
+            "Double-sharp allographs (ornate SMuFL vs plain cross x), cautionary "
+            "parenthesized/bracketed accidentals, stacked chord accidental "
+            "kerning, and key-signature cancellation naturals."
+        ),
+        "has_musicxml_generator": True,
+        "parameters": {
+            "double_sharp_glyph": ("ornate_serif_x", "plain_sans_x", "double_cross"),
+            "cautionary_enclosure": ("none", "parentheses", "brackets"),
+            "key_change_cancellation": ("explicit_naturals", "no_cancellation"),
+        },
+        "invariance_contract": "Accidental allographs and cautionary enclosures must preserve exact sounding pitch.",
+    },
+    "M6_dynamics_articulations_fermatas_ottavas": {
+        "id": "M6",
+        "name": "M6_dynamics_articulations_fermatas_ottavas",
+        "description": (
+            "Plain-text italic dynamics vs engraved bold-serif SMuFL glyphs, "
+            "stacked articulations, normal/angled/square fermatas, and 8va/8vb "
+            "dashed vs solid ottava spanners."
+        ),
+        "has_musicxml_generator": True,
+        "parameters": {
+            "dynamics_font_style": ("engraved_smufl", "plain_text_italic"),
+            "fermata_shape": ("normal", "angled", "square"),
+            "ottava_line_type": ("dashed", "dotted", "solid"),
+            "articulation_stacking": ("standard", "tight_compact", "inside_slur"),
+        },
+        "invariance_contract": "Expressive typography and fermata/ottava styles must preserve expressive and pitch parity.",
+    },
+    "M7_graces_cues_arpeggios_pedals": {
+        "id": "M7",
+        "name": "M7_graces_cues_arpeggios_pedals",
+        "description": (
+            "Slashed acciaccatura vs unslashed appoggiatura, beamed multi-note "
+            "graces, cue-sized notes, wavy vs bracketed arpeggios, and Ped.* "
+            "glyph vs horizontal hook-bracket pedals."
+        ),
+        "has_musicxml_generator": True,
+        "parameters": {
+            "grace_slash_style": ("slashed_acciaccatura", "unslashed_appoggiatura"),
+            "cue_scale": (0.60, 0.68, 0.75),
+            "arpeggio_style": ("wavy", "wavy_arrow_up", "non_arpeggiate_bracket"),
+            "pedal_style": ("ped_asterisk_glyph", "bracket_line_hook", "mixed_ped_line"),
+        },
+        "invariance_contract": "Grace, cue, arpeggio, and pedal visual styles must preserve onset, grace, and pedal events.",
+    },
+    "M8_chords_figured_bass_lyrics": {
+        "id": "M8",
+        "name": "M8_chords_figured_bass_lyrics",
+        "description": (
+            "Jazz chord shorthand (delta/half-dim/dim/minus/plus) vs verbose "
+            "chord text, figured bass slashed numerals, and multi-verse lyrics "
+            "with melisma extenders."
+        ),
+        "has_musicxml_generator": False,
+        "parameters": {
+            "chord_symbol_style": ("jazz_shorthand_symbols", "verbose_text", "roman_numeral"),
+            "figured_bass_slash": ("diagonal_slash", "plus_suffix"),
+            "lyric_font_family": ("serif", "sans_serif", "condensed_italic"),
+        },
+        "invariance_contract": "Chord symbol, figured bass, and lyric typography must preserve semantic text parity.",
+    },
+    "M9_staff_geometry_fonts": {
+        "id": "M9",
+        "name": "M9_staff_geometry_fonts",
+        "description": (
+            "Rastral staff-space scaling, staff-line & stem thickness ratios, "
+            "ledger-line overhang, notehead aspect ratios, and engraving font "
+            "families."
+        ),
+        "has_musicxml_generator": False,
+        "parameters": {
+            "rastral_size": ("pocket_small", "standard_part", "large_print"),
+            "staff_line_thickness_sp": (0.08, 0.11, 0.15),
+            "notehead_aspect_ratio": (1.15, 1.32, 1.48),
+            "engraving_font_class": ("classical_serif", "modern_geometric", "hand_engraved_jazzy"),
+        },
+        "invariance_contract": "Staff geometry and engraving font variation must not degrade note or structural accuracy.",
+    },
+    "M10_layout_distractors": {
+        "id": "M10",
+        "name": "M10_layout_distractors",
+        "description": (
+            "Boxed/circled measure numbers, rehearsal marks, running headers/"
+            "footers, editorial footnotes, ossia staves, and system dividers."
+        ),
+        "has_musicxml_generator": False,
+        "parameters": {
+            "measure_number_enclosure": ("none", "box", "circle", "every_bar"),
+            "rehearsal_mark_enclosure": ("box", "circle", "bold_plain"),
+            "system_divider_glyph": ("none", "double_slash", "ornate"),
+            "running_header_footer": (False, True),
+        },
+        "invariance_contract": "Page-furniture distractors must never trigger false notes or dropped systems.",
+    },
+}
+
+_MICRO_VARIANCE_GENERATOR_FAMILIES: tuple[str, ...] = (
+    "M1_beams_flags_tremolos",
+    "M2_slurs_ties_hairpins_gliss",
+    "M3_clefs_meters_barlines",
+    "M4_rests_multirests_voltas",
+    "M5_accidentals_key_sigs",
+    "M6_dynamics_articulations_fermatas_ottavas",
+    "M7_graces_cues_arpeggios_pedals",
+)
+
+_DIATONIC_POOL: tuple[tuple[str, int, int], ...] = (
+    ("C", 0, 4),
+    ("D", 0, 4),
+    ("E", 0, 4),
+    ("F", 0, 4),
+    ("G", 0, 4),
+    ("A", 0, 4),
+    ("B", 0, 4),
+    ("C", 0, 5),
+    ("D", 0, 5),
+    ("E", 0, 5),
+    ("F", 0, 5),
+    ("G", 0, 5),
+)
+
+
+def _new_score_31(part_name: str, part_id: str = "P1") -> tuple[ET.Element, ET.Element]:
+    score = ET.Element("score-partwise", {"version": "3.1"})
+    part_list = ET.SubElement(score, "part-list")
+    sp = ET.SubElement(part_list, "score-part", {"id": part_id})
+    ET.SubElement(sp, "part-name").text = part_name
+    part = ET.SubElement(score, "part", {"id": part_id})
+    return score, part
+
+
+def _add_measure_attributes(
+    measure: ET.Element,
+    *,
+    divisions: int | None = None,
+    fifths: int | None = None,
+    beats: int | None = None,
+    beat_type: int | None = None,
+    time_symbol: str | None = None,
+    clef: tuple[str, int] | None = None,
+    clef_octave_change: int | None = None,
+    multiple_rest: int | None = None,
+) -> ET.Element:
+    attrs = ET.SubElement(measure, "attributes")
+    if divisions is not None:
+        ET.SubElement(attrs, "divisions").text = str(divisions)
+    if fifths is not None:
+        key = ET.SubElement(attrs, "key")
+        ET.SubElement(key, "fifths").text = str(fifths)
+    if beats is not None and beat_type is not None:
+        t_attrib: dict[str, str] = {}
+        if time_symbol is not None:
+            t_attrib["symbol"] = time_symbol
+        time_el = ET.SubElement(attrs, "time", t_attrib)
+        ET.SubElement(time_el, "beats").text = str(beats)
+        ET.SubElement(time_el, "beat-type").text = str(beat_type)
+    if clef is not None:
+        clef_el = ET.SubElement(attrs, "clef")
+        ET.SubElement(clef_el, "sign").text = clef[0]
+        if clef[1] > 0:
+            ET.SubElement(clef_el, "line").text = str(clef[1])
+        if clef_octave_change is not None:
+            ET.SubElement(clef_el, "clef-octave-change").text = str(clef_octave_change)
+    if multiple_rest is not None:
+        ms = ET.SubElement(attrs, "measure-style")
+        ET.SubElement(ms, "multiple-rest").text = str(multiple_rest)
+    return attrs
+
+
+def _ensure_notations(note_el: ET.Element) -> ET.Element:
+    notations = _find_child(note_el, "notations")
+    if notations is None:
+        notations = ET.SubElement(note_el, "notations")
+    return notations
+
+
+def _append_tuplet_group(
+    measure: ET.Element,
+    pitches: Sequence[tuple[str, int, int]],
+    *,
+    durations: Sequence[int],
+    note_types: Sequence[str],
+    actual_notes: int,
+    normal_notes: int,
+    normal_type: str,
+    beamed: bool,
+    tuplet_attrs: Mapping[str, str],
+    omit_visual_tuplet: bool = False,
+    slur_span: bool = False,
+    fingerings: Sequence[int | None] | None = None,
+    fingering_placement: str = "below",
+    tuplet_number: str = "1",
+) -> None:
+    """Append a single tuplet group with exact <time-modification> and visual <tuplet>."""
+    n = len(pitches)
+    assert len(durations) == n and len(note_types) == n
+    bracket_val = tuplet_attrs["beamed_bracket"] if beamed else tuplet_attrs["unbeamed_bracket"]
+
+    for i, ((step, alter, octave), dur, ntype) in enumerate(zip(pitches, durations, note_types)):
+        note_el = _build_note_element(
+            step,
+            alter,
+            octave,
+            duration=dur,
+            note_type=ntype,
+            show_accidental=(alter != 0),
+        )
+        tm = ET.SubElement(note_el, "time-modification")
+        ET.SubElement(tm, "actual-notes").text = str(actual_notes)
+        ET.SubElement(tm, "normal-notes").text = str(normal_notes)
+        ET.SubElement(tm, "normal-type").text = normal_type
+
+        if beamed:
+            b_state = "begin" if i == 0 else ("end" if i == n - 1 else "continue")
+            beam1 = ET.SubElement(note_el, "beam", {"number": "1"})
+            beam1.text = b_state
+            if ntype == "16th":
+                beam2 = ET.SubElement(note_el, "beam", {"number": "2"})
+                beam2.text = b_state
+
+        notations = _ensure_notations(note_el)
+        if i == 0:
+            if omit_visual_tuplet:
+                t_start_attrib = {
+                    "type": "start",
+                    "number": tuplet_number,
+                    "bracket": "no",
+                    "show-number": "none",
+                }
+                ET.SubElement(notations, "tuplet", t_start_attrib)
+            else:
+                t_start_attrib = {
+                    "type": "start",
+                    "number": tuplet_number,
+                    "bracket": bracket_val,
+                    "show-number": tuplet_attrs["show_number"],
+                    "show-type": tuplet_attrs["show_type"],
+                    "line-shape": tuplet_attrs["line_shape"],
+                    "placement": tuplet_attrs["placement"],
+                }
+                tup_el = ET.SubElement(notations, "tuplet", t_start_attrib)
+                if tuplet_attrs["show_type"] == "both":
+                    t_act = ET.SubElement(tup_el, "tuplet-actual")
+                    ET.SubElement(t_act, "tuplet-number").text = str(actual_notes)
+                    ET.SubElement(t_act, "tuplet-type").text = normal_type
+                    t_norm = ET.SubElement(tup_el, "tuplet-normal")
+                    ET.SubElement(t_norm, "tuplet-number").text = str(normal_notes)
+                    ET.SubElement(t_norm, "tuplet-type").text = normal_type
+        elif i == n - 1:
+            ET.SubElement(notations, "tuplet", {"type": "stop", "number": tuplet_number})
+
+        if slur_span and i == 0:
+            ET.SubElement(notations, "slur", {"type": "start", "number": "1"})
+        elif slur_span and i == n - 1:
+            ET.SubElement(notations, "slur", {"type": "stop", "number": "1"})
+
+        if fingerings is not None and i < len(fingerings) and fingerings[i] is not None:
+            tech = ET.SubElement(notations, "technical")
+            f_el = ET.SubElement(tech, "fingering", {"placement": fingering_placement})
+            f_el.text = str(fingerings[i])
+
+        measure.append(note_el)
+
+
+def generate_tuplet_style_trap_musicxml(
+    seed: int = 42,
+    *,
+    variant: str = "curved_slur_arc",
+) -> tuple[str, dict[str, Any]]:
+    """Generate a deterministic MusicXML 3.1 tuplet-invariance stress score.
+
+    Contains dense consecutive beamed triplets (3:2), unbeamed quarter and
+    mixed quarter+eighth triplets, irrational quintuplets (5:4), sextuplets
+    (6:4), and septuplets (7:4), slur+tuplet interactions, and fingering (1-5)
+    co-location traps.
+
+    All variants in ``TUPLET_STYLE_VARIANTS`` encode distinct visual ``<tuplet>``
+    and placement attributes while keeping the canonical musical ground truth
+    100% identical for any fixed ``seed``.
+    """
+    if variant not in _TUPLET_STYLE_VARIANT_MAP:
+        raise ValueError(
+            f"Unknown tuplet style variant {variant!r}. "
+            f"Available: {sorted(_TUPLET_STYLE_VARIANT_MAP)}"
+        )
+
+    spec = _TUPLET_STYLE_VARIANT_MAP[variant]
+    tuplet_attrs: Mapping[str, str] = spec["tuplet_attrs"]
+    simile_omit_after: int | None = spec["simile_omit_after"]
+    fingering_placement: str = spec["fingering_placement"]
+
+    rng = random.Random(seed)
+
+    def _pick_pitches(count: int) -> list[tuple[str, int, int]]:
+        start = rng.randrange(0, len(_DIATONIC_POOL) - 3)
+        out: list[tuple[str, int, int]] = []
+        idx = start
+        for _ in range(count):
+            out.append(_DIATONIC_POOL[idx])
+            step_delta = rng.choice((-1, 1))
+            idx = max(0, min(len(_DIATONIC_POOL) - 1, idx + step_delta))
+        return out
+
+    # divisions=420 = lcm(2, 3, 4, 5, 7) * 1 -> every 4/4 bar sums to exact 1680 ticks.
+    divisions = 420
+    score, part = _new_score_31("Tuplet Invariance Trap")
+
+    tuplet_counts: dict[str, int] = {"3:2": 0, "5:4": 0, "6:4": 0, "7:4": 0}
+
+    # Measure 1: 4 consecutive beamed eighth triplets (12 notes = 1680 ticks).
+    # Tests simile omission on 3rd+ consecutive beamed triplet + slur/tuplet interaction.
+    m1 = ET.SubElement(part, "measure", {"number": "1"})
+    _add_measure_attributes(
+        m1, divisions=divisions, fifths=0, beats=4, beat_type=4, clef=("G", 2)
+    )
+    for g_idx in range(4):
+        omit_vis = simile_omit_after is not None and g_idx >= simile_omit_after
+        _append_tuplet_group(
+            m1,
+            _pick_pitches(3),
+            durations=(140, 140, 140),
+            note_types=("eighth", "eighth", "eighth"),
+            actual_notes=3,
+            normal_notes=2,
+            normal_type="eighth",
+            beamed=True,
+            tuplet_attrs=tuplet_attrs,
+            omit_visual_tuplet=omit_vis,
+            slur_span=(g_idx == 0),
+            fingerings=(1, 3, 5) if g_idx == 1 else None,
+            fingering_placement=fingering_placement,
+        )
+        tuplet_counts["3:2"] += 1
+
+    # Measure 2: Unbeamed quarter-note triplet (3x280=840) + unbeamed quarter+eighth
+    # triplet (280+140=420) + beamed eighth triplet (3x140=420) = 1680 ticks.
+    m2 = ET.SubElement(part, "measure", {"number": "2"})
+    _append_tuplet_group(
+        m2,
+        _pick_pitches(3),
+        durations=(280, 280, 280),
+        note_types=("quarter", "quarter", "quarter"),
+        actual_notes=3,
+        normal_notes=2,
+        normal_type="quarter",
+        beamed=False,
+        tuplet_attrs=tuplet_attrs,
+        slur_span=True,
+        fingerings=(2, 3, 4),
+        fingering_placement=fingering_placement,
+    )
+    tuplet_counts["3:2"] += 1
+    _append_tuplet_group(
+        m2,
+        _pick_pitches(2),
+        durations=(280, 140),
+        note_types=("quarter", "eighth"),
+        actual_notes=3,
+        normal_notes=2,
+        normal_type="eighth",
+        beamed=False,
+        tuplet_attrs=tuplet_attrs,
+        fingerings=(3, 1),
+        fingering_placement=fingering_placement,
+    )
+    tuplet_counts["3:2"] += 1
+    _append_tuplet_group(
+        m2,
+        _pick_pitches(3),
+        durations=(140, 140, 140),
+        note_types=("eighth", "eighth", "eighth"),
+        actual_notes=3,
+        normal_notes=2,
+        normal_type="eighth",
+        beamed=True,
+        tuplet_attrs=tuplet_attrs,
+        fingerings=(1, 3, 2),
+        fingering_placement=fingering_placement,
+    )
+    tuplet_counts["3:2"] += 1
+
+    # Measure 3: Fingering 1-5 co-location trap: 2 regular non-tuplet beamed
+    # eighth pairs (2x420=840) carrying fingering '3' + 2 beamed triplets (840) = 1680.
+    m3 = ET.SubElement(part, "measure", {"number": "3"})
+    for pair_fingerings in ((3, 2), (4, 3)):
+        pair_pitches = _pick_pitches(2)
+        for i, ((step, alter, octv), f_num) in enumerate(zip(pair_pitches, pair_fingerings)):
+            n_el = _build_note_element(step, alter, octv, duration=210, note_type="eighth")
+            ET.SubElement(n_el, "beam", {"number": "1"}).text = "begin" if i == 0 else "end"
+            notations = _ensure_notations(n_el)
+            tech = ET.SubElement(notations, "technical")
+            ET.SubElement(tech, "fingering", {"placement": fingering_placement}).text = str(f_num)
+            m3.append(n_el)
+    for trip_fingerings in ((1, 3, 5), (3, 2, 1)):
+        _append_tuplet_group(
+            m3,
+            _pick_pitches(3),
+            durations=(140, 140, 140),
+            note_types=("eighth", "eighth", "eighth"),
+            actual_notes=3,
+            normal_notes=2,
+            normal_type="eighth",
+            beamed=True,
+            tuplet_attrs=tuplet_attrs,
+            fingerings=trip_fingerings,
+            fingering_placement=fingering_placement,
+        )
+        tuplet_counts["3:2"] += 1
+
+    # Measure 4: Quintuplet 5:4 (5x84=420) + beamed triplet 3:2 (420) +
+    # slurred quintuplet 5:4 (420) + plain quarter (420) = 1680 ticks.
+    m4 = ET.SubElement(part, "measure", {"number": "4"})
+    _append_tuplet_group(
+        m4,
+        _pick_pitches(5),
+        durations=(84, 84, 84, 84, 84),
+        note_types=("16th", "16th", "16th", "16th", "16th"),
+        actual_notes=5,
+        normal_notes=4,
+        normal_type="16th",
+        beamed=True,
+        tuplet_attrs=tuplet_attrs,
+        fingerings=(1, 2, 3, 4, 5),
+        fingering_placement=fingering_placement,
+    )
+    tuplet_counts["5:4"] += 1
+    _append_tuplet_group(
+        m4,
+        _pick_pitches(3),
+        durations=(140, 140, 140),
+        note_types=("eighth", "eighth", "eighth"),
+        actual_notes=3,
+        normal_notes=2,
+        normal_type="eighth",
+        beamed=True,
+        tuplet_attrs=tuplet_attrs,
+    )
+    tuplet_counts["3:2"] += 1
+    _append_tuplet_group(
+        m4,
+        _pick_pitches(5),
+        durations=(84, 84, 84, 84, 84),
+        note_types=("16th", "16th", "16th", "16th", "16th"),
+        actual_notes=5,
+        normal_notes=4,
+        normal_type="16th",
+        beamed=True,
+        tuplet_attrs=tuplet_attrs,
+        slur_span=True,
+    )
+    tuplet_counts["5:4"] += 1
+    q_step, q_alt, q_oct = _pick_pitches(1)[0]
+    m4.append(_build_note_element(q_step, q_alt, q_oct, duration=420, note_type="quarter"))
+
+    # Measure 5: Septuplet 7:4 (7x60=420) + unbeamed quarter+eighth triplet (420) +
+    # 2 beamed eighth triplets (840) = 1680 ticks.
+    m5 = ET.SubElement(part, "measure", {"number": "5"})
+    _append_tuplet_group(
+        m5,
+        _pick_pitches(7),
+        durations=(60, 60, 60, 60, 60, 60, 60),
+        note_types=("16th", "16th", "16th", "16th", "16th", "16th", "16th"),
+        actual_notes=7,
+        normal_notes=4,
+        normal_type="16th",
+        beamed=True,
+        tuplet_attrs=tuplet_attrs,
+        slur_span=True,
+    )
+    tuplet_counts["7:4"] += 1
+    _append_tuplet_group(
+        m5,
+        _pick_pitches(2),
+        durations=(280, 140),
+        note_types=("quarter", "eighth"),
+        actual_notes=3,
+        normal_notes=2,
+        normal_type="eighth",
+        beamed=False,
+        tuplet_attrs=tuplet_attrs,
+    )
+    tuplet_counts["3:2"] += 1
+    for g_idx in range(2):
+        _append_tuplet_group(
+            m5,
+            _pick_pitches(3),
+            durations=(140, 140, 140),
+            note_types=("eighth", "eighth", "eighth"),
+            actual_notes=3,
+            normal_notes=2,
+            normal_type="eighth",
+            beamed=True,
+            tuplet_attrs=tuplet_attrs,
+            slur_span=(g_idx == 1),
+        )
+        tuplet_counts["3:2"] += 1
+
+    # Measure 6: Sextuplet 6:4 (6x70=420) + quintuplet 5:4 (420) +
+    # septuplet 7:4 (420) + final beamed triplet 3:2 (420) = 1680 ticks.
+    m6 = ET.SubElement(part, "measure", {"number": "6"})
+    _append_tuplet_group(
+        m6,
+        _pick_pitches(6),
+        durations=(70, 70, 70, 70, 70, 70),
+        note_types=("16th", "16th", "16th", "16th", "16th", "16th"),
+        actual_notes=6,
+        normal_notes=4,
+        normal_type="16th",
+        beamed=True,
+        tuplet_attrs=tuplet_attrs,
+    )
+    tuplet_counts["6:4"] += 1
+    _append_tuplet_group(
+        m6,
+        _pick_pitches(5),
+        durations=(84, 84, 84, 84, 84),
+        note_types=("16th", "16th", "16th", "16th", "16th"),
+        actual_notes=5,
+        normal_notes=4,
+        normal_type="16th",
+        beamed=True,
+        tuplet_attrs=tuplet_attrs,
+    )
+    tuplet_counts["5:4"] += 1
+    _append_tuplet_group(
+        m6,
+        _pick_pitches(7),
+        durations=(60, 60, 60, 60, 60, 60, 60),
+        note_types=("16th", "16th", "16th", "16th", "16th", "16th", "16th"),
+        actual_notes=7,
+        normal_notes=4,
+        normal_type="16th",
+        beamed=True,
+        tuplet_attrs=tuplet_attrs,
+    )
+    tuplet_counts["7:4"] += 1
+    _append_tuplet_group(
+        m6,
+        _pick_pitches(3),
+        durations=(140, 140, 140),
+        note_types=("eighth", "eighth", "eighth"),
+        actual_notes=3,
+        normal_notes=2,
+        normal_type="eighth",
+        beamed=True,
+        tuplet_attrs=tuplet_attrs,
+    )
+    tuplet_counts["3:2"] += 1
+    bar_end = ET.SubElement(m6, "barline", {"location": "right"})
+    ET.SubElement(bar_end, "bar-style").text = "light-heavy"
+
+    ET.indent(score, space="  ")
+    xml_str = ET.tostring(score, encoding="unicode", xml_declaration=True)
+    metadata: dict[str, Any] = {
+        "trap_type": "tuplet_style_invariance",
+        "family": "M0_tuplets",
+        "variant": variant,
+        "seed": seed,
+        "musicxml_version": "3.1",
+        "divisions": divisions,
+        "n_measures": 6,
+        "tuplet_counts": tuplet_counts,
+        "has_slur_tuplet_interaction": True,
+        "has_fingering_colocation": True,
+        "pure_style_equivalent": bool(spec["pure_style_equivalent"]),
+        "visual_style": dict(tuplet_attrs),
+        "fingering_placement": fingering_placement,
+        "simile_omit_after": simile_omit_after,
+        "renderer_hints": dict(spec["renderer_hints"]),
+    }
+    return xml_str, metadata
+
+
+def generate_engraving_micro_variance_trap_musicxml(
+    seed: int = 42,
+    *,
+    family: str = "M1_beams_flags_tremolos",
+) -> tuple[str, dict[str, Any]]:
+    """Generate a deterministic MusicXML 3.1 stress score for families M1..M7.
+
+    Each family exercises a distinct set of engraving micro-parameters (French
+    beaming/stemlets/tremolos, slurs/ties/hairpins/glissandi, clefs/meters/
+    Baroque repeats, rests/multirests/voltas, double-sharps/cautionary
+    accidentals, dynamics/articulations/fermatas/ottavas, and graces/cues/
+    arpeggios/pedals) and returns rich renderer-neutral visual styling metadata.
+    """
+    if family not in _MICRO_VARIANCE_GENERATOR_FAMILIES:
+        raise ValueError(
+            f"Unsupported engraving micro-variance family {family!r}. "
+            f"Available: {list(_MICRO_VARIANCE_GENERATOR_FAMILIES)}"
+        )
+
+    rng = random.Random(seed)
+    fam_spec = ENGRAVING_MICRO_FAMILIES[family]
+    divisions = 12  # clean for quarters (12), eighths (6), 16ths (3), dotted (9/18)
+
+    def _pick(n: int) -> list[tuple[str, int, int]]:
+        return [rng.choice(_DIATONIC_POOL) for _ in range(n)]
+
+    score, part = _new_score_31(f"Engraving Micro-Variance ({family})")
+    styling_metadata: dict[str, Any] = {
+        "family_id": fam_spec["id"],
+        "family_parameters": fam_spec["parameters"],
+        "exercised_features": [],
+    }
+
+    if family == "M1_beams_flags_tremolos":
+        # Bar 1: Beamed 8ths + beam-over-rest (stemlet) + beamed 16ths
+        m1 = ET.SubElement(part, "measure", {"number": "1"})
+        _add_measure_attributes(m1, divisions=divisions, fifths=0, beats=4, beat_type=4, clef=("G", 2))
+        p1 = _pick(3)
+        n0 = _build_note_element(*p1[0], duration=6, note_type="eighth")
+        ET.SubElement(n0, "beam", {"number": "1"}).text = "begin"
+        m1.append(n0)
+        r_mid = ET.Element("note")
+        ET.SubElement(r_mid, "rest")
+        ET.SubElement(r_mid, "duration").text = "6"
+        ET.SubElement(r_mid, "voice").text = "1"
+        ET.SubElement(r_mid, "type").text = "eighth"
+        m1.append(r_mid)
+        n2 = _build_note_element(*p1[1], duration=6, note_type="eighth")
+        ET.SubElement(n2, "beam", {"number": "1"}).text = "continue"
+        m1.append(n2)
+        n3 = _build_note_element(*p1[2], duration=6, note_type="eighth")
+        ET.SubElement(n3, "beam", {"number": "1"}).text = "end"
+        m1.append(n3)
+        # 4 beamed 16ths (12 ticks) + 2 flagged eighths (12 ticks) -> 48 ticks
+        p16 = _pick(4)
+        for i, p in enumerate(p16):
+            ne = _build_note_element(*p, duration=3, note_type="16th")
+            st = "begin" if i == 0 else ("end" if i == 3 else "continue")
+            ET.SubElement(ne, "beam", {"number": "1"}).text = st
+            ET.SubElement(ne, "beam", {"number": "2"}).text = st
+            m1.append(ne)
+        for p in _pick(2):
+            m1.append(_build_note_element(*p, duration=6, note_type="eighth"))
+
+        # Bar 2: Single-note 3-slash tremolo + two-note tremolo
+        m2 = ET.SubElement(part, "measure", {"number": "2"})
+        pt = _pick(3)
+        nt1 = _build_note_element(*pt[0], duration=24, note_type="half")
+        orn1 = ET.SubElement(_ensure_notations(nt1), "ornaments")
+        ET.SubElement(orn1, "tremolo", {"type": "single"}).text = "3"
+        m2.append(nt1)
+        nt2 = _build_note_element(*pt[1], duration=12, note_type="quarter")
+        orn2 = ET.SubElement(_ensure_notations(nt2), "ornaments")
+        ET.SubElement(orn2, "tremolo", {"type": "start"}).text = "2"
+        m2.append(nt2)
+        nt3 = _build_note_element(*pt[2], duration=12, note_type="quarter")
+        orn3 = ET.SubElement(_ensure_notations(nt3), "ornaments")
+        ET.SubElement(orn3, "tremolo", {"type": "stop"}).text = "2"
+        m2.append(nt3)
+        styling_metadata["exercised_features"] = [
+            "french_beaming_compatible",
+            "beam_over_rest_stemlet",
+            "straight_flag_isolated_eighths",
+            "single_stem_tremolo_3",
+            "two_note_tremolo_2",
+        ]
+
+    elif family == "M2_slurs_ties_hairpins_gliss":
+        m1 = ET.SubElement(part, "measure", {"number": "1"})
+        _add_measure_attributes(m1, divisions=divisions, fifths=0, beats=4, beat_type=4, clef=("G", 2))
+        d_cresc = ET.SubElement(m1, "direction", {"placement": "below"})
+        dt_c = ET.SubElement(d_cresc, "direction-type")
+        ET.SubElement(dt_c, "wedge", {"type": "crescendo"})
+        p1 = _pick(4)
+        for i, p in enumerate(p1):
+            ne = _build_note_element(*p, duration=12, note_type="quarter")
+            notat = _ensure_notations(ne)
+            if i == 0:
+                ET.SubElement(notat, "slur", {"type": "start", "number": "1", "line-type": "solid"})
+            if i == 1:
+                ET.SubElement(notat, "slur", {"type": "start", "number": "2", "line-type": "dashed"})
+            if i == 2:
+                ET.SubElement(notat, "slur", {"type": "stop", "number": "2"})
+            if i == 3:
+                ET.SubElement(notat, "slur", {"type": "stop", "number": "1"})
+                ET.SubElement(ne, "tie", {"type": "start"})
+                ET.SubElement(notat, "tied", {"type": "start"})
+            m1.append(ne)
+        d_stop = ET.SubElement(m1, "direction", {"placement": "below"})
+        ET.SubElement(ET.SubElement(d_stop, "direction-type"), "wedge", {"type": "stop"})
+
+        m2 = ET.SubElement(part, "measure", {"number": "2"})
+        d_dim = ET.SubElement(m2, "direction", {"placement": "below"})
+        ET.SubElement(ET.SubElement(d_dim, "direction-type"), "wedge", {"type": "diminuendo", "niente": "yes"})
+        # Tied continuation from m1[-1]
+        nt_cont = _build_note_element(*p1[3], duration=12, note_type="quarter")
+        ET.SubElement(nt_cont, "tie", {"type": "stop"})
+        ET.SubElement(_ensure_notations(nt_cont), "tied", {"type": "stop"})
+        m2.append(nt_cont)
+        # Wavy glissando pair + final quarter
+        pg = _pick(3)
+        ng1 = _build_note_element(*pg[0], duration=12, note_type="quarter")
+        ET.SubElement(_ensure_notations(ng1), "glissando", {"type": "start", "number": "1", "line-type": "wavy"})
+        m2.append(ng1)
+        ng2 = _build_note_element(*pg[1], duration=12, note_type="quarter")
+        ET.SubElement(_ensure_notations(ng2), "glissando", {"type": "stop", "number": "1"})
+        m2.append(ng2)
+        m2.append(_build_note_element(*pg[2], duration=12, note_type="quarter"))
+        d_dim_stop = ET.SubElement(m2, "direction", {"placement": "below"})
+        ET.SubElement(ET.SubElement(d_dim_stop, "direction-type"), "wedge", {"type": "stop"})
+        styling_metadata["exercised_features"] = [
+            "nested_slurs",
+            "dashed_editorial_slur",
+            "cross_barline_tie",
+            "crescendo_and_niente_diminuendo_hairpins",
+            "wavy_glissando",
+        ]
+
+    elif family == "M3_clefs_meters_barlines":
+        # Bar 1: Common time (C), treble clef, Baroque winged forward repeat
+        m1 = ET.SubElement(part, "measure", {"number": "1"})
+        bl_fwd = ET.SubElement(m1, "barline", {"location": "left"})
+        ET.SubElement(bl_fwd, "bar-style").text = "heavy-light"
+        ET.SubElement(bl_fwd, "repeat", {"direction": "forward", "winged": "curved"})
+        _add_measure_attributes(
+            m1, divisions=divisions, fifths=0, beats=4, beat_type=4, time_symbol="common", clef=("G", 2)
+        )
+        for p in _pick(4):
+            m1.append(_build_note_element(*p, duration=12, note_type="quarter"))
+        bl_dash = ET.SubElement(m1, "barline", {"location": "right"})
+        ET.SubElement(bl_dash, "bar-style").text = "dashed"
+
+        # Bar 2: Cut time (alla breve), alto clef (C/3), backward winged repeat
+        m2 = ET.SubElement(part, "measure", {"number": "2"})
+        _add_measure_attributes(m2, beats=2, beat_type=2, time_symbol="cut", clef=("C", 3))
+        for p in _pick(2):
+            m2.append(_build_note_element(*p, duration=24, note_type="half"))
+        bl_bwd = ET.SubElement(m2, "barline", {"location": "right"})
+        ET.SubElement(bl_bwd, "bar-style").text = "light-heavy"
+        ET.SubElement(bl_bwd, "repeat", {"direction": "backward", "winged": "curved"})
+
+        # Bar 3: 3/4 numeric meter, percussion clef (unpitched/hollow-box compatible)
+        m3 = ET.SubElement(part, "measure", {"number": "3"})
+        _add_measure_attributes(m3, beats=3, beat_type=4, clef=("percussion", 2))
+        for p in _pick(3):
+            m3.append(_build_note_element(*p, duration=12, note_type="quarter"))
+        styling_metadata["exercised_features"] = [
+            "common_time_symbol",
+            "cut_time_symbol",
+            "numeric_3_4_meter",
+            "alto_clef_change",
+            "percussion_clef_hollow_box_compatible",
+            "baroque_winged_repeats",
+            "dashed_barline",
+        ]
+
+    elif family == "M4_rests_multirests_voltas":
+        # Bar 1: Mixed quarter/eighth/16th rests + notes
+        m1 = ET.SubElement(part, "measure", {"number": "1"})
+        _add_measure_attributes(m1, divisions=divisions, fifths=0, beats=4, beat_type=4, clef=("G", 2))
+        for dur, rtype in ((12, "quarter"), (6, "eighth"), (6, "eighth")):
+            r_el = ET.Element("note")
+            ET.SubElement(r_el, "rest")
+            ET.SubElement(r_el, "duration").text = str(dur)
+            ET.SubElement(r_el, "voice").text = "1"
+            ET.SubElement(r_el, "type").text = rtype
+            m1.append(r_el)
+        for p in _pick(2):
+            m1.append(_build_note_element(*p, duration=12, note_type="quarter"))
+
+        # Bar 2: Multimeasure rest header (2-bar H-bar / church-rest compatible)
+        m2 = ET.SubElement(part, "measure", {"number": "2"})
+        _add_measure_attributes(m2, multiple_rest=2)
+        r_full1 = ET.Element("note")
+        ET.SubElement(r_full1, "rest", {"measure": "yes"})
+        ET.SubElement(r_full1, "duration").text = "48"
+        ET.SubElement(r_full1, "voice").text = "1"
+        m2.append(r_full1)
+
+        m3 = ET.SubElement(part, "measure", {"number": "3"})
+        r_full2 = ET.Element("note")
+        ET.SubElement(r_full2, "rest", {"measure": "yes"})
+        ET.SubElement(r_full2, "duration").text = "48"
+        ET.SubElement(r_full2, "voice").text = "1"
+        m3.append(r_full2)
+
+        # Bar 4: 1st volta ending (closed) + backward repeat
+        m4 = ET.SubElement(part, "measure", {"number": "4"})
+        bl_v1_l = ET.SubElement(m4, "barline", {"location": "left"})
+        ET.SubElement(bl_v1_l, "ending", {"number": "1", "type": "start"})
+        for p in _pick(4):
+            m4.append(_build_note_element(*p, duration=12, note_type="quarter"))
+        bl_v1_r = ET.SubElement(m4, "barline", {"location": "right"})
+        ET.SubElement(bl_v1_r, "bar-style").text = "light-heavy"
+        ET.SubElement(bl_v1_r, "ending", {"number": "1", "type": "stop"})
+        ET.SubElement(bl_v1_r, "repeat", {"direction": "backward"})
+
+        # Bar 5: 2nd volta ending (open/discontinue)
+        m5 = ET.SubElement(part, "measure", {"number": "5"})
+        bl_v2_l = ET.SubElement(m5, "barline", {"location": "left"})
+        ET.SubElement(bl_v2_l, "ending", {"number": "2", "type": "start"})
+        for p in _pick(2):
+            m5.append(_build_note_element(*p, duration=24, note_type="half"))
+        bl_v2_r = ET.SubElement(m5, "barline", {"location": "right"})
+        ET.SubElement(bl_v2_r, "bar-style").text = "light-heavy"
+        ET.SubElement(bl_v2_r, "ending", {"number": "2", "type": "discontinue"})
+        styling_metadata["exercised_features"] = [
+            "classical_quarter_rest_compatible",
+            "h_bar_and_church_multimeasure_rest",
+            "volta_1st_closed_2nd_open",
+        ]
+
+    elif family == "M5_accidentals_key_sigs":
+        # Bar 1: A major (3 sharps) with double-sharp, double-flat, cautionary
+        # parenthesized natural, and bracketed sharp in stacked chords.
+        m1 = ET.SubElement(part, "measure", {"number": "1"})
+        _add_measure_attributes(m1, divisions=divisions, fifths=3, beats=4, beat_type=4, clef=("G", 2))
+        n_dx = _build_note_element("F", 2, 4, duration=12, note_type="quarter", show_accidental=True)
+        m1.append(n_dx)
+        n_df = _build_note_element("B", -2, 4, duration=12, note_type="quarter", show_accidental=True)
+        m1.append(n_df)
+        n_caut = _build_note_element("F", 0, 4, duration=12, note_type="quarter", show_accidental=True)
+        acc_caut = _find_child(n_caut, "accidental")
+        if acc_caut is not None:
+            acc_caut.attrib["parentheses"] = "yes"
+        m1.append(n_caut)
+        # Stacked accidental chord
+        n_ch1 = _build_note_element("C", 1, 4, duration=12, note_type="quarter", show_accidental=True)
+        acc_ch1 = _find_child(n_ch1, "accidental")
+        if acc_ch1 is not None:
+            acc_ch1.attrib["bracket"] = "yes"
+        m1.append(n_ch1)
+        n_ch2 = _build_note_element("D", 1, 4, duration=12, note_type="quarter", show_accidental=True)
+        n_ch2.insert(0, ET.Element("chord"))
+        m1.append(n_ch2)
+
+        # Bar 2: Key signature change to Bb major (fifths=-2)
+        m2 = ET.SubElement(part, "measure", {"number": "2"})
+        _add_measure_attributes(m2, fifths=-2)
+        for step, alt, octv in (("B", -1, 4), ("E", -1, 5), ("C", 2, 5), ("D", 0, 5)):
+            m2.append(
+                _build_note_element(step, alt, octv, duration=12, note_type="quarter", show_accidental=(alt == 2))
+            )
+        styling_metadata["exercised_features"] = [
+            "double_sharp_allograph_compatible",
+            "double_flat",
+            "cautionary_parenthesized_accidental",
+            "bracketed_editorial_accidental",
+            "stacked_chord_accidentals",
+            "mid_score_key_signature_change",
+        ]
+
+    elif family == "M6_dynamics_articulations_fermatas_ottavas":
+        m1 = ET.SubElement(part, "measure", {"number": "1"})
+        _add_measure_attributes(m1, divisions=divisions, fifths=0, beats=4, beat_type=4, clef=("G", 2))
+        d_dyn = ET.SubElement(m1, "direction", {"placement": "below"})
+        ET.SubElement(ET.SubElement(ET.SubElement(d_dyn, "direction-type"), "dynamics"), "mf")
+        d_words = ET.SubElement(m1, "direction", {"placement": "below"})
+        w_el = ET.SubElement(ET.SubElement(d_words, "direction-type"), "words", {"font-style": "italic"})
+        w_el.text = "espressivo"
+        d_oct = ET.SubElement(m1, "direction", {"placement": "above"})
+        ET.SubElement(ET.SubElement(d_oct, "direction-type"), "octave-shift", {"type": "down", "size": "8"})
+
+        p1 = _pick(4)
+        artic_sets = (("staccato", "accent"), ("tenuto",), ("strong-accent", "staccato"), ())
+        for i, (p, artics) in enumerate(zip(p1, artic_sets)):
+            ne = _build_note_element(*p, duration=12, note_type="quarter")
+            notat = _ensure_notations(ne)
+            if artics:
+                a_el = ET.SubElement(notat, "articulations")
+                for a_name in artics:
+                    ET.SubElement(a_el, a_name)
+            if i == 3:
+                f_el = ET.SubElement(notat, "fermata", {"type": "upright"})
+                f_el.text = "angled"
+            m1.append(ne)
+        d_oct_stop = ET.SubElement(m1, "direction", {"placement": "above"})
+        ET.SubElement(ET.SubElement(d_oct_stop, "direction-type"), "octave-shift", {"type": "stop", "size": "8"})
+
+        m2 = ET.SubElement(part, "measure", {"number": "2"})
+        d_sfz = ET.SubElement(m2, "direction", {"placement": "below"})
+        ET.SubElement(ET.SubElement(ET.SubElement(d_sfz, "direction-type"), "dynamics"), "sfz")
+        p2 = _pick(2)
+        n_h1 = _build_note_element(*p2[0], duration=24, note_type="half")
+        m2.append(n_h1)
+        n_h2 = _build_note_element(*p2[1], duration=24, note_type="half")
+        f_sq = ET.SubElement(_ensure_notations(n_h2), "fermata", {"type": "upright"})
+        f_sq.text = "square"
+        m2.append(n_h2)
+        styling_metadata["exercised_features"] = [
+            "engraved_and_italic_text_dynamics",
+            "stacked_articulations",
+            "angled_and_square_fermatas",
+            "ottava_8va_spanner",
+        ]
+
+    else:  # M7_graces_cues_arpeggios_pedals
+        m1 = ET.SubElement(part, "measure", {"number": "1"})
+        _add_measure_attributes(m1, divisions=divisions, fifths=0, beats=4, beat_type=4, clef=("G", 2))
+        # Ped.* glyph pedal start
+        d_ped1 = ET.SubElement(m1, "direction", {"placement": "below"})
+        ET.SubElement(
+            ET.SubElement(d_ped1, "direction-type"),
+            "pedal",
+            {"type": "start", "line": "no", "sign": "yes"},
+        )
+        # Slashed acciaccatura grace note -> main quarter
+        pg = _pick(5)
+        ng_acc = ET.Element("note")
+        ET.SubElement(ng_acc, "grace", {"slash": "yes"})
+        p_el = ET.SubElement(ng_acc, "pitch")
+        ET.SubElement(p_el, "step").text = pg[0][0]
+        ET.SubElement(p_el, "octave").text = str(pg[0][2])
+        ET.SubElement(ng_acc, "voice").text = "1"
+        ET.SubElement(ng_acc, "type").text = "eighth"
+        m1.append(ng_acc)
+        m1.append(_build_note_element(*pg[1], duration=12, note_type="quarter"))
+
+        # Unslashed appoggiatura grace note -> arpeggiated chord
+        ng_app = ET.Element("note")
+        ET.SubElement(ng_app, "grace", {"slash": "no"})
+        p_el2 = ET.SubElement(ng_app, "pitch")
+        ET.SubElement(p_el2, "step").text = pg[2][0]
+        ET.SubElement(p_el2, "octave").text = str(pg[2][2])
+        ET.SubElement(ng_app, "voice").text = "1"
+        ET.SubElement(ng_app, "type").text = "16th"
+        m1.append(ng_app)
+
+        n_arp1 = _build_note_element("C", 0, 4, duration=12, note_type="quarter")
+        ET.SubElement(_ensure_notations(n_arp1), "arpeggiate", {"direction": "up"})
+        m1.append(n_arp1)
+        n_arp2 = _build_note_element("G", 0, 4, duration=12, note_type="quarter")
+        n_arp2.insert(0, ET.Element("chord"))
+        ET.SubElement(_ensure_notations(n_arp2), "arpeggiate", {"direction": "up"})
+        m1.append(n_arp2)
+
+        # Cue-sized notes (2 quarters = 24 ticks -> bar total 48)
+        for p in pg[3:5]:
+            n_cue = _build_note_element(*p, duration=12, note_type="quarter")
+            n_cue.insert(0, ET.Element("cue"))
+            m1.append(n_cue)
+        d_ped1_stop = ET.SubElement(m1, "direction", {"placement": "below"})
+        ET.SubElement(
+            ET.SubElement(d_ped1_stop, "direction-type"),
+            "pedal",
+            {"type": "stop", "line": "no", "sign": "yes"},
+        )
+
+        # Bar 2: Horizontal bracket-line pedal (line="yes", sign="no")
+        m2 = ET.SubElement(part, "measure", {"number": "2"})
+        d_ped2 = ET.SubElement(m2, "direction", {"placement": "below"})
+        ET.SubElement(
+            ET.SubElement(d_ped2, "direction-type"),
+            "pedal",
+            {"type": "start", "line": "yes", "sign": "no"},
+        )
+        for p in _pick(2):
+            m2.append(_build_note_element(*p, duration=24, note_type="half"))
+        d_ped2_stop = ET.SubElement(m2, "direction", {"placement": "below"})
+        ET.SubElement(
+            ET.SubElement(d_ped2_stop, "direction-type"),
+            "pedal",
+            {"type": "stop", "line": "yes", "sign": "no"},
+        )
+        styling_metadata["exercised_features"] = [
+            "slashed_acciaccatura",
+            "unslashed_appoggiatura",
+            "cue_sized_notes",
+            "wavy_arpeggiate_chord",
+            "ped_asterisk_glyph_pedal",
+            "bracket_line_pedal",
+        ]
+
+    ET.indent(score, space="  ")
+    xml_str = ET.tostring(score, encoding="unicode", xml_declaration=True)
+    metadata: dict[str, Any] = {
+        "trap_type": "engraving_micro_variance",
+        "family": family,
+        "seed": seed,
+        "musicxml_version": "3.1",
+        "divisions": divisions,
+        "n_measures": len(_iter_children(part, "measure")),
+        "styling": styling_metadata,
+    }
+    return xml_str, metadata
+
+
+def score_engraving_style_invariance(
+    baseline_scores: Sequence[float],
+    variant_scores: Sequence[float],
+    *,
+    variant_labels: Sequence[str] | None = None,
+    max_drop: float = ENGRAVING_STRESS_MAX_DROP,
+) -> dict[str, Any]:
+    """Score model invariance across baseline vs engraving-style variant pairs.
+
+    Computes ``mean_drop``, ``worst_variant``, ``worst_drop``, per-variant drops
+    (clamped at >= 0.0 so gains on one variant cannot mask regressions on
+    another), and ``passed`` (fails if either ``worst_drop`` or ``mean_drop``
+    exceeds ``max_drop``).
+    """
+    if len(baseline_scores) != len(variant_scores):
+        raise ValueError(
+            "baseline_scores and variant_scores must have equal length."
+        )
+    if variant_labels is not None and len(variant_labels) != len(baseline_scores):
+        raise ValueError(
+            "variant_labels must have the same length as baseline_scores."
+        )
+    if not (math.isfinite(max_drop) and 0.0 <= max_drop <= 1.0):
+        raise ValueError("max_drop must be a finite float in [0.0, 1.0].")
+
+    n = len(baseline_scores)
+    if n == 0:
+        return {
+            "n_variants": 0,
+            "mean_drop": 0.0,
+            "worst_variant": None,
+            "worst_drop": 0.0,
+            "per_variant_drops": {},
+            "max_drop": float(max_drop),
+            "passed": True,
+            "gate_failures": (),
+        }
+
+    labels = (
+        [str(lbl) for lbl in variant_labels]
+        if variant_labels is not None
+        else [f"variant_{i}" for i in range(n)]
+    )
+
+    drops: list[float] = []
+    per_variant_drops: dict[str, float] = {}
+    for label, base_val, var_val in zip(labels, baseline_scores, variant_scores):
+        b = float(base_val)
+        v = float(var_val)
+        if not (math.isfinite(b) and math.isfinite(v) and 0.0 <= b <= 1.0 and 0.0 <= v <= 1.0):
+            raise ValueError("All baseline and variant scores must be finite floats in [0.0, 1.0].")
+        drop = max(0.0, b - v)
+        drops.append(drop)
+        per_variant_drops[label] = drop
+
+    mean_drop = sum(drops) / n
+    worst_idx = max(range(n), key=lambda idx: drops[idx])
+    worst_drop = drops[worst_idx]
+    worst_variant = labels[worst_idx]
+
+    failures: list[str] = []
+    if worst_drop > max_drop + _EPS:
+        failures.append(
+            f"worst_drop({worst_variant})={worst_drop:.4f} > {max_drop:.4f}"
+        )
+    if mean_drop > max_drop + _EPS:
+        failures.append(f"mean_drop={mean_drop:.4f} > {max_drop:.4f}")
+
+    return {
+        "n_variants": n,
+        "mean_drop": mean_drop,
+        "worst_variant": worst_variant,
+        "worst_drop": worst_drop,
+        "per_variant_drops": per_variant_drops,
+        "max_drop": float(max_drop),
+        "passed": len(failures) == 0,
+        "gate_failures": tuple(failures),
+    }

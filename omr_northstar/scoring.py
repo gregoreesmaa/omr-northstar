@@ -109,6 +109,9 @@ class PageMetrics:
     source_type: str | None = None
     visual_severity: str | None = None
     is_negative_control: bool = False
+    engraving_variance: Mapping[str, Any] | None = None
+    dpi_bucket: str | None = None
+    tuplet_f1: float | None = None
 
     def __post_init__(self) -> None:
         _require_finite("s_note", self.s_note)
@@ -135,6 +138,8 @@ class PageMetrics:
         if self.error_buckets is not None:
             for k, v in self.error_buckets.items():
                 _require_finite(f"error_buckets[{k!r}]", v)
+        if self.tuplet_f1 is not None:
+            _require_unit_interval("tuplet_f1", self.tuplet_f1)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "PageMetrics":
@@ -191,6 +196,21 @@ class PageMetrics:
                 else None
             ),
             is_negative_control=bool(data.get("is_negative_control", False)),
+            engraving_variance=(
+                dict(data["engraving_variance"])
+                if isinstance(data.get("engraving_variance"), Mapping)
+                else None
+            ),
+            dpi_bucket=(
+                str(data["dpi_bucket"])
+                if data.get("dpi_bucket") is not None
+                else None
+            ),
+            tuplet_f1=(
+                float(data["tuplet_f1"])
+                if data.get("tuplet_f1") is not None
+                else None
+            ),
         )
 
 
@@ -791,6 +811,146 @@ def compute_negative_control_metrics(
     }
 
 
+def _summarize_variance_group(
+    items: Sequence[PageScoreResult],
+    *,
+    include_tuplet_f1: bool = False,
+) -> dict[str, Any]:
+    """Compute per-slice count, mean_f1, mean_s_note, mean_q (and optional mean_tuplet_f1)."""
+    cnt = len(items)
+    mean_s_note = sum(r.page.s_note for r in items) / cnt
+    mean_q = sum(r.q_score for r in items) / cnt
+    summary: dict[str, Any] = {
+        "count": cnt,
+        "mean_f1": round(mean_s_note, 4),
+        "mean_s_note": round(mean_s_note, 4),
+        "mean_q": round(mean_q, 4),
+    }
+    if include_tuplet_f1:
+        tf1_vals = [r.page.tuplet_f1 for r in items if r.page.tuplet_f1 is not None]
+        if tf1_vals:
+            summary["mean_tuplet_f1"] = round(sum(tf1_vals) / len(tf1_vals), 4)
+    return summary
+
+
+def compute_engraving_variance_breakdown(
+    pages: Sequence[PageMetrics | PageScoreResult],
+) -> dict[str, Any] | None:
+    """Compute per-tuplet-style, per-engraver-backend, per-style-tag, and per-DPI-bucket breakdowns.
+
+    Returns ``None`` when no evaluated non-negative-control page carries
+    ``engraving_variance`` or ``dpi_bucket`` metadata so legacy v0.3 reports
+    remain 100% byte-for-byte identical.
+    """
+    tuplet_groups: dict[str, list[PageScoreResult]] = defaultdict(list)
+    backend_groups: dict[str, list[PageScoreResult]] = defaultdict(list)
+    tag_groups: dict[str, list[PageScoreResult]] = defaultdict(list)
+    dpi_groups: dict[str, list[PageScoreResult]] = defaultdict(list)
+
+    for item in pages:
+        if isinstance(item, PageScoreResult):
+            res = item
+            page = item.page
+        else:
+            page = item
+            if is_negative_control_page(page):
+                continue
+            res = compute_page_quality(page)
+
+        if is_negative_control_page(page):
+            continue
+
+        ev = page.engraving_variance if isinstance(page.engraving_variance, Mapping) else None
+        if ev is not None:
+            ts = ev.get("tuplet_style")
+            if isinstance(ts, str) and ts.strip():
+                tuplet_groups[ts.strip()].append(res)
+
+            eb = ev.get("engraver_backend")
+            if isinstance(eb, str) and eb.strip():
+                backend_groups[eb.strip()].append(res)
+
+            raw_tags = ev.get("style_tags")
+            if isinstance(raw_tags, Sequence) and not isinstance(raw_tags, (str, bytes)):
+                seen_tags: set[str] = set()
+                for tag in raw_tags:
+                    if isinstance(tag, str) and tag.strip():
+                        clean_tag = tag.strip()
+                        if clean_tag not in seen_tags:
+                            seen_tags.add(clean_tag)
+                            tag_groups[clean_tag].append(res)
+
+        dpi = page.dpi_bucket
+        if dpi is None and ev is not None:
+            dpi_ev = ev.get("dpi_bucket")
+            if isinstance(dpi_ev, str) and dpi_ev.strip():
+                dpi = dpi_ev
+        if isinstance(dpi, str) and dpi.strip():
+            dpi_groups[dpi.strip()].append(res)
+
+    if not (tuplet_groups or backend_groups or tag_groups or dpi_groups):
+        return None
+
+    by_tuplet_style = {
+        k: _summarize_variance_group(tuplet_groups[k], include_tuplet_f1=True)
+        for k in sorted(tuplet_groups)
+    }
+    if tuplet_groups:
+        ts_means = [
+            sum(r.page.s_note for r in items) / len(items)
+            for items in tuplet_groups.values()
+        ]
+        delta_tuplet_style: float | None = round(max(ts_means) - min(ts_means), 4)
+        tf1_style_means = [
+            sum(r.page.tuplet_f1 for r in items if r.page.tuplet_f1 is not None)
+            / sum(1 for r in items if r.page.tuplet_f1 is not None)
+            for items in tuplet_groups.values()
+            if any(r.page.tuplet_f1 is not None for r in items)
+        ]
+        delta_tuplet_f1: float | None = (
+            round(max(tf1_style_means) - min(tf1_style_means), 4)
+            if tf1_style_means
+            else None
+        )
+    else:
+        delta_tuplet_style = None
+        delta_tuplet_f1 = None
+
+    by_engraver_backend = {
+        k: _summarize_variance_group(backend_groups[k])
+        for k in sorted(backend_groups)
+    }
+    if backend_groups:
+        eb_means = [
+            sum(r.page.s_note for r in items) / len(items)
+            for items in backend_groups.values()
+        ]
+        delta_engraver_backend: float | None = round(max(eb_means) - min(eb_means), 4)
+    else:
+        delta_engraver_backend = None
+
+    by_style_tag = {
+        k: _summarize_variance_group(tag_groups[k])
+        for k in sorted(tag_groups)
+    }
+    by_dpi_bucket = {
+        k: _summarize_variance_group(dpi_groups[k])
+        for k in sorted(dpi_groups)
+    }
+
+    breakdown: dict[str, Any] = {
+        "by_tuplet_style": by_tuplet_style,
+        "delta_tuplet_style": delta_tuplet_style,
+        "by_engraver_backend": by_engraver_backend,
+        "delta_engraver_backend": delta_engraver_backend,
+        "by_style_tag": by_style_tag,
+        "by_dpi_bucket": by_dpi_bucket,
+    }
+    if delta_tuplet_f1 is not None:
+        breakdown["delta_tuplet_f1"] = delta_tuplet_f1
+    return breakdown
+
+
 def _percentile(sorted_vals: Sequence[float], p: float) -> float:
     if not sorted_vals:
         return 0.0
@@ -1022,4 +1182,7 @@ def build_report(
     }
     if provenance is not None:
         report["provenance"] = dict(provenance)
+    ev_breakdown = compute_engraving_variance_breakdown(results)
+    if ev_breakdown:
+        report["engraving_variance_breakdown"] = ev_breakdown
     return report

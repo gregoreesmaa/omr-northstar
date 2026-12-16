@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 import xml.etree.ElementTree as ET
 
-from omr_northstar.cer import parse_musicxml
+from omr_northstar.cer import align_and_score_cer, parse_musicxml
 from omr_northstar.decontam import (
     _extract_voice_note_streams,
     build_scrubbing_index,
@@ -21,15 +21,20 @@ from omr_northstar.decontam import (
 )
 from omr_northstar.stress import (
     DPI_SCALE_BUCKETS,
+    ENGRAVING_MICRO_FAMILIES,
     JPEG_QUALITY_BANDS,
+    TUPLET_STYLE_VARIANTS,
     ImageBuffer,
     apply_visual_stress,
     generate_counterfactual_musicxml,
+    generate_engraving_micro_variance_trap_musicxml,
     generate_ostinato_trap_musicxml,
+    generate_tuplet_style_trap_musicxml,
     get_visual_stress_preset,
     list_visual_stress_presets,
     score_annotation_invariance,
     score_counterfactual_trap,
+    score_engraving_style_invariance,
     score_multipage_continuity,
     score_negative_control,
     score_orientation_invariance,
@@ -1006,6 +1011,231 @@ class TestVisualStressEngine(unittest.TestCase):
             score_visual_stress_robustness(
                 math.nan, 0.90, perturbation_stage="capture", preset_name="x"
             )
+
+
+class TestTupletAndEngravingMicroVarianceSuite(unittest.TestCase):
+    """Test M0 tuplet style invariance and M1-M10 engraving micro-variance suite."""
+
+    def test_tuplet_style_variants_catalog_and_oracle_gt_equivalence(self) -> None:
+        expected_variants = {
+            "beamed_bare",
+            "beamed_square_bracket",
+            "curved_slur_arc",
+            "ratio_3_2_bracket",
+            "note_unit_3_2",
+            "notehead_side_inside_staff",
+            "nested_irrational_5_4_7_4",
+            "simile_omitted_consecutive",
+            "fingering_colocation_trap",
+            "white_knockout_box",
+        }
+        variant_names = [v["name"] for v in TUPLET_STYLE_VARIANTS]
+        self.assertEqual(len(variant_names), len(set(variant_names)))
+        self.assertEqual(set(variant_names), expected_variants)
+
+        baseline_xml, baseline_meta = generate_tuplet_style_trap_musicxml(
+            seed=42, variant="beamed_bare"
+        )
+        baseline_cer = parse_musicxml(baseline_xml)
+        self.assertEqual(baseline_meta["musicxml_version"], "3.1")
+        self.assertEqual(len(baseline_cer.measures), 6)
+
+        # Verify all tuplet ratios (3:2, 5:4, 6:4, 7:4) are extracted by CER
+        extracted_tuplets = {
+            n.tuplet
+            for m in baseline_cer.measures
+            for n in m.notes
+            if n.tuplet is not None
+        }
+        self.assertEqual(extracted_tuplets, {(3, 2), (5, 4), (6, 4), (7, 4)})
+
+        # Determinism & seed sensitivity
+        xml_dup, meta_dup = generate_tuplet_style_trap_musicxml(
+            seed=42, variant="curved_slur_arc"
+        )
+        xml_dup2, meta_dup2 = generate_tuplet_style_trap_musicxml(
+            seed=42, variant="curved_slur_arc"
+        )
+        xml_other_seed, _ = generate_tuplet_style_trap_musicxml(
+            seed=99, variant="curved_slur_arc"
+        )
+        self.assertEqual(xml_dup, xml_dup2)
+        self.assertEqual(meta_dup, meta_dup2)
+        self.assertNotEqual(xml_dup, xml_other_seed)
+
+        for v_spec in TUPLET_STYLE_VARIANTS:
+            v_name = v_spec["name"]
+            xml_str, meta = generate_tuplet_style_trap_musicxml(seed=42, variant=v_name)
+            self.assertEqual(meta["variant"], v_name)
+            self.assertTrue(meta["pure_style_equivalent"])
+
+            # Valid MusicXML 3.1 with exact 4/4 duration sum (1680 ticks/bar)
+            root = ET.fromstring(xml_str)
+            self.assertEqual(root.attrib.get("version"), "3.1")
+            measures = root.findall("./part/measure")
+            self.assertEqual(len(measures), 6)
+            for m in measures:
+                total_dur = sum(int(n.findtext("duration", "0")) for n in m.findall("note"))
+                self.assertEqual(
+                    total_dur, 1680, f"variant={v_name} measure={m.attrib['number']} dur != 1680"
+                )
+
+            # Oracle 1.000 CER parity against itself
+            cer_score = parse_musicxml(xml_str)
+            self_res = align_and_score_cer(cer_score, cer_score)
+            self.assertAlmostEqual(self_res.s_note, 1.0, places=6, msg=v_name)
+            self.assertAlmostEqual(self_res.s_struct, 1.0, places=6, msg=v_name)
+            self.assertAlmostEqual(self_res.s_expr, 1.0, places=6, msg=v_name)
+            self.assertAlmostEqual(self_res.s_play, 1.0, places=6, msg=v_name)
+            self.assertAlmostEqual(self_res.wfpp, 0.0, places=6, msg=v_name)
+            self.assertAlmostEqual(self_res.bsvr, 1.0, places=6, msg=v_name)
+
+            # Exact canonical musical GT equivalence (CER == 0.0 / 1.000 parity)
+            # across all pure-style variants of the same seed
+            cross_res = align_and_score_cer(cer_score, baseline_cer)
+            self.assertAlmostEqual(cross_res.s_note, 1.0, places=6, msg=f"{v_name} vs baseline")
+            self.assertAlmostEqual(cross_res.s_struct, 1.0, places=6, msg=f"{v_name} vs baseline")
+            self.assertAlmostEqual(cross_res.s_expr, 1.0, places=6, msg=f"{v_name} vs baseline")
+            self.assertAlmostEqual(cross_res.s_play, 1.0, places=6, msg=f"{v_name} vs baseline")
+            self.assertAlmostEqual(cross_res.wfpp, 0.0, places=6, msg=f"{v_name} vs baseline")
+
+        # Spot-check distinct visual attributes encoded in XML
+        xml_curved, _ = generate_tuplet_style_trap_musicxml(seed=42, variant="curved_slur_arc")
+        self.assertIn('line-shape="curved"', xml_curved)
+        xml_ratio, _ = generate_tuplet_style_trap_musicxml(seed=42, variant="ratio_3_2_bracket")
+        self.assertIn('show-number="both"', xml_ratio)
+        xml_unit, _ = generate_tuplet_style_trap_musicxml(seed=42, variant="note_unit_3_2")
+        self.assertIn('show-type="both"', xml_unit)
+        self.assertIn("<tuplet-actual>", xml_unit)
+        xml_simile, _ = generate_tuplet_style_trap_musicxml(
+            seed=42, variant="simile_omitted_consecutive"
+        )
+        self.assertIn('show-number="none"', xml_simile)
+        xml_inside, _ = generate_tuplet_style_trap_musicxml(
+            seed=42, variant="notehead_side_inside_staff"
+        )
+        self.assertIn('placement="below"', xml_inside)
+        xml_fing, _ = generate_tuplet_style_trap_musicxml(
+            seed=42, variant="fingering_colocation_trap"
+        )
+        self.assertIn('<fingering placement="above">', xml_fing)
+
+        with self.assertRaises(ValueError):
+            generate_tuplet_style_trap_musicxml(seed=42, variant="unknown_variant")
+
+    def test_engraving_micro_families_catalog_and_m1_m7_oracle_roundtrip(self) -> None:
+        expected_families = [
+            "M0_tuplets",
+            "M1_beams_flags_tremolos",
+            "M2_slurs_ties_hairpins_gliss",
+            "M3_clefs_meters_barlines",
+            "M4_rests_multirests_voltas",
+            "M5_accidentals_key_sigs",
+            "M6_dynamics_articulations_fermatas_ottavas",
+            "M7_graces_cues_arpeggios_pedals",
+            "M8_chords_figured_bass_lyrics",
+            "M9_staff_geometry_fonts",
+            "M10_layout_distractors",
+        ]
+        self.assertEqual(list(ENGRAVING_MICRO_FAMILIES.keys()), expected_families)
+        for fam_name, spec in ENGRAVING_MICRO_FAMILIES.items():
+            self.assertEqual(spec["name"], fam_name)
+            self.assertTrue(spec["parameters"])
+            self.assertTrue(spec["invariance_contract"])
+
+        m1_m7_markers = {
+            "M1_beams_flags_tremolos": ("<tremolo", "<beam"),
+            "M2_slurs_ties_hairpins_gliss": ("<glissando", "<wedge", 'line-type="dashed"'),
+            "M3_clefs_meters_barlines": ('symbol="common"', 'symbol="cut"', 'winged="curved"'),
+            "M4_rests_multirests_voltas": ("<multiple-rest>", '<ending number="1"'),
+            "M5_accidentals_key_sigs": ("double-sharp", 'parentheses="yes"', 'bracket="yes"'),
+            "M6_dynamics_articulations_fermatas_ottavas": ("<fermata", "<octave-shift", "<sfz"),
+            "M7_graces_cues_arpeggios_pedals": ('<grace slash="yes"', "<cue", "<arpeggiate", "<pedal"),
+        }
+
+        for fam, markers in m1_m7_markers.items():
+            xml1, meta1 = generate_engraving_micro_variance_trap_musicxml(seed=42, family=fam)
+            xml2, meta2 = generate_engraving_micro_variance_trap_musicxml(seed=42, family=fam)
+            self.assertEqual(xml1, xml2, f"{fam} must be deterministic")
+            self.assertEqual(meta1, meta2)
+            self.assertEqual(meta1["family"], fam)
+            self.assertEqual(meta1["musicxml_version"], "3.1")
+            self.assertGreater(len(meta1["styling"]["exercised_features"]), 0)
+
+            root = ET.fromstring(xml1)
+            self.assertEqual(root.attrib.get("version"), "3.1")
+            for marker in markers:
+                self.assertIn(marker, xml1, f"Missing {marker!r} in {fam}")
+
+            # Clean parse + oracle 1.000 round-trip
+            cer_score = parse_musicxml(xml1)
+            self.assertGreaterEqual(len(cer_score.measures), 2)
+            res = align_and_score_cer(cer_score, cer_score)
+            self.assertAlmostEqual(res.s_note, 1.0, places=6, msg=fam)
+            self.assertAlmostEqual(res.s_struct, 1.0, places=6, msg=fam)
+            self.assertAlmostEqual(res.s_expr, 1.0, places=6, msg=fam)
+            self.assertAlmostEqual(res.s_play, 1.0, places=6, msg=fam)
+            self.assertAlmostEqual(res.wfpp, 0.0, places=6, msg=fam)
+
+        with self.assertRaises(ValueError):
+            generate_engraving_micro_variance_trap_musicxml(seed=42, family="M99_invalid")
+
+    def test_score_engraving_style_invariance_boundaries_and_validation(self) -> None:
+        # Empty input passes trivially
+        empty = score_engraving_style_invariance([], [])
+        self.assertTrue(empty["passed"])
+        self.assertEqual(empty["mean_drop"], 0.0)
+        self.assertEqual(empty["worst_drop"], 0.0)
+        self.assertIsNone(empty["worst_variant"])
+
+        # Exact boundary pass (worst_drop == 0.03) + improvement on variant_0 clamped to 0.0
+        ok = score_engraving_style_invariance(
+            [0.95, 0.95, 0.95],
+            [0.97, 0.94, 0.92],
+            variant_labels=["beamed_bare", "curved_slur_arc", "ratio_3_2_bracket"],
+            max_drop=0.03,
+        )
+        self.assertTrue(ok["passed"])
+        self.assertEqual(ok["worst_variant"], "ratio_3_2_bracket")
+        self.assertAlmostEqual(ok["worst_drop"], 0.03, places=6)
+        self.assertAlmostEqual(ok["per_variant_drops"]["beamed_bare"], 0.0, places=6)
+        self.assertAlmostEqual(ok["mean_drop"], (0.0 + 0.01 + 0.03) / 3.0, places=6)
+        self.assertEqual(ok["gate_failures"], ())
+
+        # Fails if worst_drop exceeds max_drop even when mean_drop <= max_drop
+        fail_worst = score_engraving_style_invariance(
+            [0.95, 0.95, 0.95],
+            [0.95, 0.95, 0.91],
+            variant_labels=["a", "b", "curved_slur_arc"],
+            max_drop=0.03,
+        )
+        self.assertFalse(fail_worst["passed"])
+        self.assertEqual(fail_worst["worst_variant"], "curved_slur_arc")
+        self.assertAlmostEqual(fail_worst["worst_drop"], 0.04, places=6)
+        self.assertLessEqual(fail_worst["mean_drop"], 0.03)
+        self.assertEqual(len(fail_worst["gate_failures"]), 1)
+
+        # Fails both worst_drop and mean_drop when all variants drop > max_drop
+        fail_both = score_engraving_style_invariance(
+            [0.96, 0.96],
+            [0.90, 0.91],
+            max_drop=0.03,
+        )
+        self.assertFalse(fail_both["passed"])
+        self.assertEqual(fail_both["worst_variant"], "variant_0")
+        self.assertEqual(len(fail_both["gate_failures"]), 2)
+
+        # Validation checks
+        with self.assertRaises(ValueError):
+            score_engraving_style_invariance([0.95], [0.95, 0.94])
+        with self.assertRaises(ValueError):
+            score_engraving_style_invariance([0.95, 0.95], [0.94, 0.93], variant_labels=["only_one"])
+        with self.assertRaises(ValueError):
+            score_engraving_style_invariance([math.nan], [0.95])
+        with self.assertRaises(ValueError):
+            score_engraving_style_invariance([0.95], [1.05])
+        with self.assertRaises(ValueError):
+            score_engraving_style_invariance([0.95], [0.94], max_drop=-0.01)
 
 
 if __name__ == "__main__":
