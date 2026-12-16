@@ -22,7 +22,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
-from typing import Hashable, Mapping, Sequence
+from typing import Any, Hashable, Mapping, Sequence
 
 from .scoring import ERROR_BUCKET_KEYS, PageMetrics, compute_effective_measure_cost
 
@@ -485,6 +485,7 @@ class CERAlignmentResult:
     f1_transpose: float = 1.0
     f1_part_name: float = 1.0
     f1_instrument_name: float = 1.0
+    tuplet_f1: float | None = None
 
 
 def _split_multistaff_part(
@@ -2920,6 +2921,9 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     volta_matched = 0
     volta_pred = 0
     volta_gt = 0
+    tuplet_matched = 0
+    tuplet_pred = 0
+    tuplet_gt = 0
 
     # Expressive layer counters: (matched, n_pred, n_gt)
     expr_counts: dict[str, list[int]] = {
@@ -2986,6 +2990,7 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             v03_counts["slash"][1] += len(mp.slashes)
             v03_counts["trem"][1] += sum(1 for n in mp.notes if n.tremolo is not None)
             v03_counts["nh"][1] += sum(1 for n in mp.notes if n.notehead is not None)
+            tuplet_pred += sum(1 for n in mp.notes if n.tuplet is not None)
             if not _measure_transpose(mp).is_concert:
                 v03_counts["tr"][1] += 1
             v03_counts["tr"][1] += sum(1 for _, t_on, _ in mp.transpose_changes if t_on > 0)
@@ -3017,6 +3022,7 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             v03_counts["slash"][2] += len(mg.slashes)
             v03_counts["trem"][2] += sum(1 for n in mg.notes if n.tremolo is not None)
             v03_counts["nh"][2] += sum(1 for n in mg.notes if n.notehead is not None)
+            tuplet_gt += sum(1 for n in mg.notes if n.tuplet is not None)
             if not _measure_transpose(mg).is_concert:
                 v03_counts["tr"][2] += 1
             v03_counts["tr"][2] += sum(1 for _, t_on, _ in mg.transpose_changes if t_on > 0)
@@ -3085,6 +3091,7 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         c_p_t1b: dict[Hashable, int] = {}
         c_p_spell: dict[Hashable, int] = {}
         c_p_t1c: dict[Hashable, int] = {}
+        c_p_tup: dict[Hashable, int] = {}
         p_strict_with_ctx: dict[Hashable, list[CERContext]] = defaultdict(list)
 
         for n, ctx in zip(mp_notes, mp.note_contexts):
@@ -3101,12 +3108,16 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             mv = voice_map_by_staff.get(n.staff, {}).get(n.voice, n.voice)
             kc = (n.midi, on_n, on_d, du_n, du_d, n.grace, n.tuplet, n.step, n.alter, n.octave, n.staff, mv, n.cue)
             c_p_t1c[kc] = c_p_t1c.get(kc, 0) + 1
+            if n.tuplet is not None:
+                c_p_tup[kc] = c_p_tup.get(kc, 0) + 1
+                tuplet_pred += 1
             p_strict_with_ctx[kc].append(ctx)
 
         c_g_t1a: dict[Hashable, int] = {}
         c_g_t1b: dict[Hashable, int] = {}
         c_g_spell: dict[Hashable, int] = {}
         c_g_t1c: dict[Hashable, int] = {}
+        c_g_tup: dict[Hashable, int] = {}
         g_strict_with_ctx: dict[Hashable, list[CERContext]] = defaultdict(list)
 
         for n, ctx in zip(mg_notes, mg.note_contexts):
@@ -3122,6 +3133,9 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             c_g_spell[ks] = c_g_spell.get(ks, 0) + 1
             kc = (n.midi, on_n, on_d, du_n, du_d, n.grace, n.tuplet, n.step, n.alter, n.octave, n.staff, n.voice, n.cue)
             c_g_t1c[kc] = c_g_t1c.get(kc, 0) + 1
+            if n.tuplet is not None:
+                c_g_tup[kc] = c_g_tup.get(kc, 0) + 1
+                tuplet_gt += 1
             g_strict_with_ctx[kc].append(ctx)
 
         m_t1a = _multiset_intersection_size(c_p_t1a, c_g_t1a)
@@ -3130,6 +3144,8 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         matched_t1b += m_t1b
         m_t1c = _multiset_intersection_size(c_p_t1c, c_g_t1c)
         matched_t1c += m_t1c
+        if c_p_tup and c_g_tup:
+            tuplet_matched += _multiset_intersection_size(c_p_tup, c_g_tup)
         gt_measure_matched_notes[g_idx] = m_t1c
 
         # Separate enharmonic spelling mismatches from polyphony/voice routing mismatches
@@ -3495,6 +3511,11 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     mer = (exact_measures / m_gt) if m_gt > 0 else (1.0 if m_pred == 0 else 0.0)
     f1_bar = _f1_from_counts(matched_barlines, m_pred, m_gt)
     f1_volta = _f1_from_counts(volta_matched, volta_pred, volta_gt)
+    tuplet_f1: float | None = (
+        _f1_from_counts(tuplet_matched, tuplet_pred, tuplet_gt)
+        if (tuplet_pred > 0 or tuplet_gt > 0)
+        else None
+    )
     f1_figured_bass = _f1_from_counts(*v03_counts["fb"])
     f1_pedal = _f1_from_counts(*v03_counts["pedal"])
     f1_measure_repeat = _f1_from_counts(*v03_counts["mrep"])
@@ -3715,6 +3736,7 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         f1_transpose=f1_transpose,
         f1_part_name=f1_part_name,
         f1_instrument_name=f1_instrument_name,
+        tuplet_f1=tuplet_f1,
     )
 
 
@@ -3733,6 +3755,8 @@ def score_musicxml_pair(
     visual_severity: str | None = None,
     is_negative_control: bool = False,
     gt_score: CERScore | None = None,
+    engraving_variance: Mapping[str, Any] | None = None,
+    dpi_bucket: str | None = None,
 ) -> PageMetrics:
     """End-to-end MusicXML pair scorer producing a PageMetrics for build_report()."""
     raw_gt = gt_score if gt_score is not None else parse_musicxml(gt_xml)
@@ -3754,6 +3778,9 @@ def score_musicxml_pair(
                 if d.kind in ("harmony", "tempo", "rehearsal", "words")
             )
             for m in pruned_gt.measures
+        )
+        gt_has_tuplets = any(
+            n.tuplet is not None for m in pruned_gt.measures for n in m.notes
         )
         return PageMetrics(
             page_id=page_id,
@@ -3784,6 +3811,9 @@ def score_musicxml_pair(
             source_type=source_type,
             visual_severity=visual_severity,
             is_negative_control=is_negative_control,
+            engraving_variance=dict(engraving_variance) if isinstance(engraving_variance, Mapping) else None,
+            dpi_bucket=dpi_bucket,
+            tuplet_f1=0.0 if gt_has_tuplets else None,
         )
 
     res = align_and_score_cer(pred_score, raw_gt)
@@ -3816,4 +3846,7 @@ def score_musicxml_pair(
         source_type=source_type,
         visual_severity=visual_severity,
         is_negative_control=is_negative_control,
+        engraving_variance=dict(engraving_variance) if isinstance(engraving_variance, Mapping) else None,
+        dpi_bucket=dpi_bucket,
+        tuplet_f1=res.tuplet_f1,
     )

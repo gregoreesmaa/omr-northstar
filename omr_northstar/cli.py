@@ -240,6 +240,9 @@ def _make_unparseable_page(
     source_type: str | None,
     visual_severity: str | None,
     is_negative_control: bool,
+    engraving_variance: Mapping[str, Any] | None = None,
+    dpi_bucket: str | None = None,
+    tuplet_f1: float | None = None,
 ) -> PageMetrics:
     unparseable_buckets = {
         k: (100.0 if k == "hallucination_truncation_pct" else 0.0)
@@ -272,6 +275,9 @@ def _make_unparseable_page(
         source_type=source_type,
         visual_severity=visual_severity,
         is_negative_control=is_negative_control,
+        engraving_variance=dict(engraving_variance) if isinstance(engraving_variance, Mapping) else None,
+        dpi_bucket=dpi_bucket,
+        tuplet_f1=tuplet_f1,
     )
 
 
@@ -285,6 +291,8 @@ def _eval_single_page_task(
         str | None,
         str | None,
         str | None,
+        str | None,
+        dict[str, Any] | None,
         str | None,
         pathlib.Path,
         pathlib.Path,
@@ -301,6 +309,8 @@ def _eval_single_page_task(
         engraver,
         source_type,
         visual_severity,
+        engraving_variance,
+        dpi_bucket,
         gt_path,
         pred_dir,
     ) = task
@@ -313,6 +323,7 @@ def _eval_single_page_task(
     if found is None:
         gt_score = _prune_empty_gt_parts(raw_gt)
         gt_tc = float(sum(_measure_transcribe_cost(m) for m in gt_score.measures))
+        gt_has_tuplets = any(n.tuplet is not None for m in gt_score.measures for n in m.notes)
         return _make_unparseable_page(
             page_id=page_id,
             work_id=work_id,
@@ -326,6 +337,9 @@ def _eval_single_page_task(
             source_type=source_type,
             visual_severity=visual_severity,
             is_negative_control=effective_nc,
+            engraving_variance=engraving_variance,
+            dpi_bucket=dpi_bucket,
+            tuplet_f1=0.0 if gt_has_tuplets else None,
         )
 
     pred_kind, pred_path = found
@@ -333,6 +347,7 @@ def _eval_single_page_task(
         if pred_kind in ("empty_json", "abstain"):
             gt_score = _prune_empty_gt_parts(raw_gt)
             gt_tc = float(sum(_measure_transcribe_cost(m) for m in gt_score.measures))
+            gt_has_tuplets = any(n.tuplet is not None for m in gt_score.measures for n in m.notes)
             if pred_kind == "empty_json":
                 sentinel = json.loads(pred_path.read_text(encoding="utf-8-sig"))
                 if not isinstance(sentinel, Mapping) or sentinel.get("has_music", False) is not False:
@@ -362,6 +377,8 @@ def _eval_single_page_task(
                     source_type=source_type,
                     visual_severity=visual_severity,
                     is_negative_control=True,
+                    engraving_variance=engraving_variance,
+                    dpi_bucket=dpi_bucket,
                 )
             return PageMetrics(
                 page_id=page_id,
@@ -387,6 +404,9 @@ def _eval_single_page_task(
                 source_type=source_type,
                 visual_severity=visual_severity,
                 is_negative_control=False,
+                engraving_variance=engraving_variance,
+                dpi_bucket=dpi_bucket,
+                tuplet_f1=0.0 if gt_has_tuplets else None,
             )
         pred_xml = read_musicxml_text(pred_path)
         return score_musicxml_pair(
@@ -402,10 +422,13 @@ def _eval_single_page_task(
             visual_severity=visual_severity,
             is_negative_control=effective_nc,
             gt_score=raw_gt,
+            engraving_variance=engraving_variance,
+            dpi_bucket=dpi_bucket,
         )
     except Exception:
         gt_score = _prune_empty_gt_parts(raw_gt)
         gt_tc = float(sum(_measure_transcribe_cost(m) for m in gt_score.measures))
+        gt_has_tuplets = any(n.tuplet is not None for m in gt_score.measures for n in m.notes)
         return _make_unparseable_page(
             page_id=page_id,
             work_id=work_id,
@@ -419,6 +442,9 @@ def _eval_single_page_task(
             source_type=source_type,
             visual_severity=visual_severity,
             is_negative_control=effective_nc,
+            engraving_variance=engraving_variance,
+            dpi_bucket=dpi_bucket,
+            tuplet_f1=0.0 if gt_has_tuplets else None,
         )
 
 
@@ -476,6 +502,16 @@ def _cmd_eval_dir(args: argparse.Namespace) -> int:
             if rec.get("visual_severity") is not None
             else None
         )
+        engraving_variance = (
+            dict(rec["engraving_variance"])
+            if isinstance(rec.get("engraving_variance"), Mapping)
+            else None
+        )
+        dpi_bucket = (
+            str(rec["dpi_bucket"])
+            if rec.get("dpi_bucket") is not None
+            else None
+        )
         gt_path = _resolve_manifest_gt_path(manifest_dir, manifest, rec, page_id)
         tasks.append(
             (
@@ -488,6 +524,8 @@ def _cmd_eval_dir(args: argparse.Namespace) -> int:
                 engraver,
                 source_type,
                 visual_severity,
+                engraving_variance,
+                dpi_bucket,
                 gt_path,
                 pred_dir,
             )

@@ -540,6 +540,158 @@ class TestEngravingVarianceBreakdown(unittest.TestCase):
         self.assertEqual(by_dpi["dpi_150_185"]["count"], 2)
         self.assertAlmostEqual(by_dpi["dpi_150_185"]["mean_s_note"], 0.575, places=4)
 
+    def test_single_group_spread_deltas_emit_none(self) -> None:
+        pages = [
+            _make_page(
+                "p_only_1",
+                work_id="w1",
+                domain="CDR",
+                s_note=0.92,
+                tuplet_f1=0.88,
+                engraving_variance={
+                    "tuplet_style": "beamed_bare",
+                    "engraver_backend": "musescore",
+                },
+                dpi_bucket="dpi_250_300",
+            ),
+            _make_page(
+                "p_only_2",
+                work_id="w2",
+                domain="ALS",
+                s_note=0.80,
+                tuplet_f1=0.72,
+                engraving_variance={
+                    "tuplet_style": "beamed_bare",
+                    "engraver_backend": "musescore",
+                },
+                dpi_bucket="dpi_250_300",
+            ),
+        ]
+        evb = compute_engraving_variance_breakdown(pages)
+        self.assertIsNotNone(evb)
+        assert evb is not None
+        self.assertIsNone(evb["delta_tuplet_style"])
+        self.assertNotIn("delta_tuplet_f1", evb)
+        self.assertIsNone(evb["delta_engraver_backend"])
+
+    def test_cer_tuplet_f1_and_eval_dir_forwarding(self) -> None:
+        import tempfile
+        from omr_northstar import cli
+        from omr_northstar.cer import score_musicxml_pair
+
+        xml_no_tuplet = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<score-partwise version="3.1">'
+            '<part-list><score-part id="P1"><part-name>P1</part-name></score-part></part-list>'
+            '<part id="P1"><measure number="1">'
+            '<attributes><divisions>6</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>'
+            '<note><pitch><step>C</step><octave>4</octave></pitch><duration>6</duration><type>quarter</type></note>'
+            '</measure></part></score-partwise>'
+        )
+        xml_triplet = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<score-partwise version="3.1">'
+            '<part-list><score-part id="P1"><part-name>P1</part-name></score-part></part-list>'
+            '<part id="P1"><measure number="1">'
+            '<attributes><divisions>6</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>'
+            '<note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><type>eighth</type>'
+            '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification></note>'
+            '<note><pitch><step>D</step><octave>4</octave></pitch><duration>2</duration><type>eighth</type>'
+            '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification></note>'
+            '<note><pitch><step>E</step><octave>4</octave></pitch><duration>2</duration><type>eighth</type>'
+            '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification></note>'
+            '</measure></part></score-partwise>'
+        )
+        pm_plain = score_musicxml_pair(
+            xml_no_tuplet, xml_no_tuplet, page_id="p0", work_id="w0", domain="CDR"
+        )
+        self.assertIsNone(pm_plain.tuplet_f1)
+
+        pm_perfect = score_musicxml_pair(
+            xml_triplet,
+            xml_triplet,
+            page_id="p1",
+            work_id="w1",
+            domain="CDR",
+            engraving_variance={"tuplet_style": "beamed_bare", "engraver_backend": "musescore"},
+            dpi_bucket="dpi_250_300",
+        )
+        self.assertAlmostEqual(pm_perfect.tuplet_f1, 1.0, places=4)
+        self.assertEqual(pm_perfect.engraving_variance["tuplet_style"], "beamed_bare")
+        self.assertEqual(pm_perfect.dpi_bucket, "dpi_250_300")
+
+        pm_miss = score_musicxml_pair(
+            xml_no_tuplet, xml_triplet, page_id="p2", work_id="w2", domain="ALS"
+        )
+        self.assertAlmostEqual(pm_miss.tuplet_f1, 0.0, places=4)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            gt_dir = root / "gt"
+            pred_dir = root / "pred"
+            gt_dir.mkdir()
+            pred_dir.mkdir()
+            (gt_dir / "p1.musicxml").write_text(xml_triplet, encoding="utf-8")
+            (pred_dir / "p1.musicxml").write_text(xml_triplet, encoding="utf-8")
+            (gt_dir / "p2.musicxml").write_text(xml_triplet, encoding="utf-8")
+            (pred_dir / "p2.musicxml").write_text(xml_no_tuplet, encoding="utf-8")
+            manifest = {
+                "schema_version": "1.0.0",
+                "benchmark_version": "0.3.0",
+                "split": "dev-v1",
+                "canary": "OMR_NS_V1_CANARY_DO_NOT_TRAIN",
+                "pages": [
+                    {
+                        "page_id": "p1",
+                        "work_id": "w1",
+                        "domain": "CDR",
+                        "complexity_tier": "T2",
+                        "engraving_variance": {
+                            "tuplet_style": "beamed_bare",
+                            "engraver_backend": "musescore",
+                        },
+                        "dpi_bucket": "dpi_250_300",
+                    },
+                    {
+                        "page_id": "p2",
+                        "work_id": "w2",
+                        "domain": "ALS",
+                        "complexity_tier": "T2",
+                        "engraving_variance": {
+                            "tuplet_style": "curved_slur_arc",
+                            "engraver_backend": "lilypond",
+                        },
+                        "dpi_bucket": "dpi_150_185",
+                    },
+                ],
+            }
+            manifest_path = root / "manifest.json"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            out_path = root / "report.json"
+            rc = cli.main(
+                [
+                    "eval-dir",
+                    "--manifest",
+                    str(manifest_path),
+                    "--pred-dir",
+                    str(pred_dir),
+                    "--workers",
+                    "1",
+                    "--out",
+                    str(out_path),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            rep = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertIn("engraving_variance_breakdown", rep)
+            evb = rep["engraving_variance_breakdown"]
+            self.assertAlmostEqual(evb["by_tuplet_style"]["beamed_bare"]["mean_tuplet_f1"], 1.0, places=4)
+            self.assertAlmostEqual(evb["by_tuplet_style"]["curved_slur_arc"]["mean_tuplet_f1"], 0.0, places=4)
+            self.assertAlmostEqual(evb["delta_tuplet_f1"], 1.0, places=4)
+            self.assertAlmostEqual(evb["delta_engraver_backend"], 1.0, places=4)
+            self.assertIn("dpi_250_300", evb["by_dpi_bucket"])
+            self.assertIn("dpi_150_185", evb["by_dpi_bucket"])
+
 
 if __name__ == "__main__":
     unittest.main()

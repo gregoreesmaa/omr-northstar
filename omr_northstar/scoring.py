@@ -895,7 +895,7 @@ def compute_engraving_variance_breakdown(
         k: _summarize_variance_group(tuplet_groups[k], include_tuplet_f1=True)
         for k in sorted(tuplet_groups)
     }
-    if tuplet_groups:
+    if len(tuplet_groups) >= 2:
         ts_means = [
             sum(r.page.s_note for r in items) / len(items)
             for items in tuplet_groups.values()
@@ -909,7 +909,7 @@ def compute_engraving_variance_breakdown(
         ]
         delta_tuplet_f1: float | None = (
             round(max(tf1_style_means) - min(tf1_style_means), 4)
-            if tf1_style_means
+            if len(tf1_style_means) >= 2
             else None
         )
     else:
@@ -920,7 +920,7 @@ def compute_engraving_variance_breakdown(
         k: _summarize_variance_group(backend_groups[k])
         for k in sorted(backend_groups)
     }
-    if backend_groups:
+    if len(backend_groups) >= 2:
         eb_means = [
             sum(r.page.s_note for r in items) / len(items)
             for items in backend_groups.values()
