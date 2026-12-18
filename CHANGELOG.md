@@ -3,6 +3,15 @@
 All notable changes to **OMR-NorthStar** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1-local-pack] - 2026-12-18
+
+### Changed
+- **Local v0.3 eval-pack errata (`261 -> 256` pages = `232` music + `24` NC)**: Excluded 5 confirmed-corrupted or information-theoretically impossible pages from `D:\tmp\northstar-eval-pack-v0.3\manifest.json` (bumped `benchmark_version` to `"0.3.1-local-pack"` with `"errata_excluded_pages"` metadata):
+  - `cdr-lilypond-aloha-oe`: broken `musicxml2ly` render (35 staves, System 5 SATB staves cut off 25% across the page, title/tempo/lyrics/copyright drawn directly inside staff lines).
+  - `cdr-v03-rep-tab-02-love-s-farewell-for-viol` & `rwp-v03-rep-tab-02-love-s-farewell-for-viol`: GT has `<stem>none</stem>` on 100% of notes; rendered PNG/JPGs contain zero stems, flags, beams, or dots (bare fret numbers only; rhythm cannot be inferred from pixels) plus 7-course tuning on 6 lines.
+  - `cdr-v03-rep-tab-03-dowland-can-she-excuse-m` & `rwp-v03-rep-tab-03-dowland-can-she-excuse-m`: identical `<stem>none</stem>` zero-rhythm bare fret numbers plus 7-course lute tuning on 6 lines.
+- **Anti-contamination preservation**: All 5 works remain in `eval_contamination_manifest.json` (`261` `northstar_v0.3` contamination entries retained) so training decontamination protection is never weakened.
+
 ## [1.0.0] - 2026-12-05
 
 ### Added

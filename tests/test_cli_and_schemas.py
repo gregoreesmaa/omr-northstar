@@ -361,6 +361,20 @@ class TestSchemas(unittest.TestCase):
             bad_manifest_3["pages"][0]["dpi_bucket"] = "dpi_999"
             self.assertTrue(list(validator.iter_errors(bad_manifest_3)))
 
+            # Optional errata_excluded_pages metadata validates cleanly
+            errata_manifest = json.loads(json.dumps(manifest))
+            errata_manifest["benchmark_version"] = "0.3.1-local-pack"
+            errata_manifest["errata_excluded_pages"] = [
+                {
+                    "page_id": "cdr-lilypond-aloha-oe",
+                    "work_id": "work-aloha-oe",
+                    "domain": "CDR",
+                    "reason": "broken musicxml2ly render",
+                }
+            ]
+            self.assertEqual(list(validator.iter_errors(errata_manifest)), [])
+            self.assertEqual(validate_manifest(errata_manifest), [])
+
 
 class TestGovernanceValidators(unittest.TestCase):
     """Test every governance and schema rule in validate.py."""

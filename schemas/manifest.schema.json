@@ -137,6 +137,26 @@
         }
       }
     },
+    "errata_excluded_pages": {
+      "type": "array",
+      "description": "Optional list of page_ids or structured records excluded from a prior benchmark pack via post-release errata.",
+      "items": {
+        "anyOf": [
+          { "type": "string", "minLength": 1 },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["page_id", "reason"],
+            "properties": {
+              "page_id": { "type": "string", "minLength": 1 },
+              "work_id": { "type": "string", "minLength": 1 },
+              "domain": { "type": "string", "minLength": 1 },
+              "reason": { "type": "string", "minLength": 1 }
+            }
+          }
+        ]
+      }
+    },
     "pages": {
       "type": "array",
       "description": "Ordered list of per-page metadata records.",
