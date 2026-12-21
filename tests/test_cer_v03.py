@@ -477,6 +477,165 @@ class TestCERV03ParsersAndMetrics(unittest.TestCase):
         }
         self.assertEqual(ev_fast, reconstructed)
 
+    def test_harmony_alignment_telemetry_and_slash_chords(self) -> None:
+        """Verify harm_f1, harm_bar_f1, harm_bag_f1, and slash-chord <bass> parsing."""
+        attrs = (
+            "<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time>"
+            "<clef><sign>G</sign><line>2</line></clef></attributes>"
+        )
+
+        def _harm(
+            root_step: str,
+            kind: str,
+            *,
+            root_alter: int = 0,
+            bass_step: str | None = None,
+            bass_alter: int = 0,
+            offset: int | None = None,
+        ) -> str:
+            ra = f"<root-alter>{root_alter}</root-alter>" if root_alter != 0 else ""
+            bass_xml = ""
+            if bass_step is not None:
+                ba = f"<bass-alter>{bass_alter}</bass-alter>" if bass_alter != 0 else ""
+                bass_xml = f"<bass><bass-step>{bass_step}</bass-step>{ba}</bass>"
+            off_xml = f"<offset>{offset}</offset>" if offset is not None else ""
+            return (
+                "<harmony>"
+                f"<root><root-step>{root_step}</root-step>{ra}</root>"
+                f"<kind>{kind}</kind>"
+                f"{bass_xml}"
+                f"{off_xml}"
+                "<staff>1</staff>"
+                "</harmony>"
+            )
+
+        # 4-bar Autumn Leaves progression (1 chord per bar)
+        chords_gt = [
+            ("C", "minor-seventh", 0, None, 0),
+            ("F", "dominant", 0, None, 0),
+            ("B", "major-seventh", -1, None, 0),
+            ("E", "major-seventh", -1, None, 0),
+        ]
+        gt_measures = []
+        for idx, (rs, knd, ra, bs, ba) in enumerate(chords_gt, start=1):
+            hdr = attrs if idx == 1 else ""
+            gt_measures.append(
+                f'<measure number="{idx}">{hdr}{_harm(rs, knd, root_alter=ra, bass_step=bs, bass_alter=ba)}'
+                f'{_note("C", 4, 4)}</measure>'
+            )
+        gt_xml = _wrap_score(f'<part id="P1">{"".join(gt_measures)}</part>')
+
+        # 1) Exact bar+onset alignment -> all 1.0, n_gt_harm == 4
+        res_exact = align_and_score_cer(parse_musicxml(gt_xml), parse_musicxml(gt_xml))
+        self.assertAlmostEqual(res_exact.harm_f1, 1.0)
+        self.assertAlmostEqual(res_exact.harm_bar_f1, 1.0)
+        self.assertAlmostEqual(res_exact.harm_bag_f1, 1.0)
+        self.assertEqual(res_exact.n_gt_harm, 4)
+
+        # 2) "All chords piled onto Measure 1 Beat 0" (exact Autumn Leaves failure mode!)
+        piled_harm = "".join(
+            _harm(rs, knd, root_alter=ra, bass_step=bs, bass_alter=ba)
+            for rs, knd, ra, bs, ba in chords_gt
+        )
+        piled_measures = [
+            f'<measure number="1">{attrs}{piled_harm}{_note("C", 4, 4)}</measure>'
+        ] + [
+            f'<measure number="{idx}">{_note("C", 4, 4)}</measure>'
+            for idx in range(2, 5)
+        ]
+        piled_xml = _wrap_score(f'<part id="P1">{"".join(piled_measures)}</part>')
+        res_piled = align_and_score_cer(parse_musicxml(piled_xml), parse_musicxml(gt_xml))
+        self.assertAlmostEqual(res_piled.harm_bag_f1, 1.0)
+        self.assertLessEqual(res_piled.harm_bar_f1, 0.35)
+        self.assertLessEqual(res_piled.harm_f1, 0.35)
+        # Only 1 of 4 chords belongs in Measure 1 -> F1 = 2*1/(4+4) = 0.25
+        self.assertAlmostEqual(res_piled.harm_bar_f1, 0.25)
+        self.assertAlmostEqual(res_piled.harm_f1, 0.25)
+
+        # 3) Wrong chord text on correct bar -> harm_bag_f1 = 0.0, harm_bar_f1 = 0.0, harm_f1 = 0.0
+        wrong_chords = [
+            ("D", "major", 0, None, 0),
+            ("G", "minor", 0, None, 0),
+            ("A", "diminished", 0, None, 0),
+            ("E", "dominant", 0, None, 0),
+        ]
+        wrong_measures = []
+        for idx, (rs, knd, ra, bs, ba) in enumerate(wrong_chords, start=1):
+            hdr = attrs if idx == 1 else ""
+            wrong_measures.append(
+                f'<measure number="{idx}">{hdr}{_harm(rs, knd, root_alter=ra, bass_step=bs, bass_alter=ba)}'
+                f'{_note("C", 4, 4)}</measure>'
+            )
+        wrong_xml = _wrap_score(f'<part id="P1">{"".join(wrong_measures)}</part>')
+        res_wrong = align_and_score_cer(parse_musicxml(wrong_xml), parse_musicxml(gt_xml))
+        self.assertAlmostEqual(res_wrong.harm_bag_f1, 0.0)
+        self.assertAlmostEqual(res_wrong.harm_bar_f1, 0.0)
+        self.assertAlmostEqual(res_wrong.harm_f1, 0.0)
+
+        # 4) Sub-beat onset shift inside same bar: harm_bag_f1=1.0, harm_bar_f1=1.0, harm_f1=0.0
+        gt_subbeat_xml = _wrap_score(
+            f'<part id="P1"><measure number="1">{attrs}'
+            f'{_harm("C", "major", offset=2)}{_note("C", 4, 4)}</measure></part>'
+        )
+        pred_beat0_xml = _wrap_score(
+            f'<part id="P1"><measure number="1">{attrs}'
+            f'{_harm("C", "major")}{_note("C", 4, 4)}</measure></part>'
+        )
+        res_subbeat = align_and_score_cer(
+            parse_musicxml(pred_beat0_xml), parse_musicxml(gt_subbeat_xml)
+        )
+        self.assertAlmostEqual(res_subbeat.harm_bag_f1, 1.0)
+        self.assertAlmostEqual(res_subbeat.harm_bar_f1, 1.0)
+        self.assertAlmostEqual(res_subbeat.harm_f1, 0.0)
+
+        # 5) Slash chords (C/E vs C/G) are distinguished properly
+        ce_xml = _wrap_score(
+            f'<part id="P1"><measure number="1">{attrs}'
+            f'{_harm("C", "major", bass_step="E")}{_note("C", 4, 4)}</measure></part>'
+        )
+        cg_xml = _wrap_score(
+            f'<part id="P1"><measure number="1">{attrs}'
+            f'{_harm("C", "major", bass_step="G")}{_note("C", 4, 4)}</measure></part>'
+        )
+        ce_score = parse_musicxml(ce_xml)
+        cg_score = parse_musicxml(cg_xml)
+        self.assertEqual(ce_score.measures[0].directions[0].value, "C:major/E")
+        self.assertEqual(cg_score.measures[0].directions[0].value, "C:major/G")
+        res_slash_same = align_and_score_cer(ce_score, ce_score)
+        self.assertAlmostEqual(res_slash_same.harm_f1, 1.0)
+        res_slash_diff = align_and_score_cer(cg_score, ce_score)
+        self.assertAlmostEqual(res_slash_diff.harm_bag_f1, 0.0)
+        self.assertAlmostEqual(res_slash_diff.harm_bar_f1, 0.0)
+        self.assertAlmostEqual(res_slash_diff.harm_f1, 0.0)
+
+        # 6) No harmony in GT or Pred -> None; hallucinated harmony -> 0.0; unparseable on GT harmony -> 0.0
+        plain_xml = _wrap_score(
+            f'<part id="P1"><measure number="1">{attrs}{_note("C", 4, 4)}</measure></part>'
+        )
+        pm_plain = score_musicxml_pair(
+            plain_xml, plain_xml, page_id="p_plain", work_id="w_plain", domain="CDR"
+        )
+        self.assertIsNone(pm_plain.harm_f1)
+        self.assertIsNone(pm_plain.harm_bar_f1)
+        self.assertIsNone(pm_plain.harm_bag_f1)
+        self.assertEqual(pm_plain.n_gt_harm, 0)
+
+        pm_halluc = score_musicxml_pair(
+            ce_xml, plain_xml, page_id="p_halluc", work_id="w_halluc", domain="CDR"
+        )
+        self.assertAlmostEqual(pm_halluc.harm_f1, 0.0)
+        self.assertAlmostEqual(pm_halluc.harm_bar_f1, 0.0)
+        self.assertAlmostEqual(pm_halluc.harm_bag_f1, 0.0)
+        self.assertEqual(pm_halluc.n_gt_harm, 0)
+
+        pm_unparseable = score_musicxml_pair(
+            "<bad-xml", gt_xml, page_id="p_bad", work_id="w_bad", domain="CDR"
+        )
+        self.assertAlmostEqual(pm_unparseable.harm_f1, 0.0)
+        self.assertAlmostEqual(pm_unparseable.harm_bar_f1, 0.0)
+        self.assertAlmostEqual(pm_unparseable.harm_bag_f1, 0.0)
+        self.assertEqual(pm_unparseable.n_gt_harm, 4)
+
 
 if __name__ == "__main__":
     unittest.main()

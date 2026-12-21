@@ -138,7 +138,10 @@
             "s_play": { "type": "number", "minimum": 0, "maximum": 1 },
             "s_expr_music": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
             "s_expr_text": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
-            "s_expr_text_nonempty": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
+            "s_expr_text_nonempty": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "harm_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "harm_bar_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "harm_bag_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
           }
         },
         "human_utility": {
@@ -287,6 +290,18 @@
         "ns_nc": { "type": "number", "minimum": 0, "maximum": 100 }
       },
       "description": "Optional top-level Negative-Control Gate (NC-Gate) summary."
+    },
+    "harmony_telemetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "harm_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "harm_bar_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "harm_bag_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "harm_pages_gt": { "type": "integer", "minimum": 0 },
+        "harm_pages_eval": { "type": "integer", "minimum": 0 }
+      },
+      "description": "Dedicated harmony chord-to-bar alignment telemetry across pages with GT or predicted <harmony>."
     },
     "provenance": {
       "type": "object",

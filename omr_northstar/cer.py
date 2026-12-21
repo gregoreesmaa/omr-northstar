@@ -160,6 +160,33 @@ def _validate_staff_number(staff_num: int, label: str = "staff") -> int:
     return clamped
 
 
+def _parse_harmony_pitch_part(
+    elem: ET.Element | None, step_tag: str, alter_tag: str, label: str
+) -> str:
+    """Parse <root> or <bass> child elements into canonical '<step><alter>' string."""
+    if elem is None:
+        return ""
+    step = _nfc(_child_text(elem, step_tag))
+    if not step:
+        return ""
+    alt_raw = _child_text(elem, alter_tag)
+    alt_str = ""
+    if alt_raw:
+        alt_frac = _parse_fraction(alt_raw)
+        if alt_frac != 0:
+            try:
+                alt_str = (
+                    str(int(alt_frac))
+                    if alt_frac.denominator == 1
+                    else str(float(alt_frac))
+                )
+            except ArithmeticError as exc:
+                raise ValueError(
+                    f"Invalid harmony {label} {alt_raw!r}: {exc}"
+                ) from exc
+    return f"{step}{alt_str}"
+
+
 def _parse_fraction(txt: str) -> Fraction:
     """Parse an integer or decimal numeric string into an exact Fraction."""
     s = txt.strip()
@@ -486,6 +513,10 @@ class CERAlignmentResult:
     f1_part_name: float = 1.0
     f1_instrument_name: float = 1.0
     tuplet_f1: float | None = None
+    harm_f1: float | None = None
+    harm_bar_f1: float | None = None
+    harm_bag_f1: float | None = None
+    n_gt_harm: int = 0
 
 
 def _split_multistaff_part(
@@ -1372,26 +1403,25 @@ def parse_musicxml(xml_str: str) -> CERScore:
                                 cursor + _parse_fraction(h_offset_txt) / (4 * divisions),
                             )
                         )
-                    root_el = _find_child(child, "root")
-                    root_step = _nfc(_child_text(root_el, "root-step")) if root_el is not None else ""
-                    root_alt_raw = _child_text(root_el, "root-alter") if root_el is not None else ""
-                    root_alt = ""
-                    if root_alt_raw:
-                        alt_frac = _parse_fraction(root_alt_raw)
-                        if alt_frac != 0:
-                            try:
-                                root_alt = (
-                                    str(int(alt_frac))
-                                    if alt_frac.denominator == 1
-                                    else str(float(alt_frac))
-                                )
-                            except ArithmeticError as exc:
-                                raise ValueError(
-                                    f"Invalid harmony root-alter {root_alt_raw!r}: {exc}"
-                                ) from exc
+                    root_str = _parse_harmony_pitch_part(
+                        _find_child(child, "root"),
+                        "root-step",
+                        "root-alter",
+                        "root-alter",
+                    )
                     kind_txt = _nfc(_child_text(child, "kind", "major"))
-                    if root_step:
-                        h_val = f"{root_step}{root_alt}:{kind_txt}"
+                    if root_str:
+                        bass_str = _parse_harmony_pitch_part(
+                            _find_child(child, "bass"),
+                            "bass-step",
+                            "bass-alter",
+                            "bass-alter",
+                        )
+                        h_val = (
+                            f"{root_str}:{kind_txt}/{bass_str}"
+                            if bass_str
+                            else f"{root_str}:{kind_txt}"
+                        )
                         directions.append(
                             CERDirection("harmony", h_val, h_staff, h_onset)
                         )
@@ -2924,6 +2954,12 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     tuplet_matched = 0
     tuplet_pred = 0
     tuplet_gt = 0
+    harm_exact_matched = 0
+    harm_bar_matched = 0
+    harm_pred_count = 0
+    harm_gt_count = 0
+    c_p_harm_bag: dict[str, int] = {}
+    c_g_harm_bag: dict[str, int] = {}
 
     # Expressive layer counters: (matched, n_pred, n_gt)
     expr_counts: dict[str, list[int]] = {
@@ -2984,6 +3020,10 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             expr_counts["text"][1] += sum(len(n.lyrics) for n in mp.notes) + sum(
                 1 for d in mp.directions if d.kind in ("harmony", "tempo", "rehearsal", "words")
             )
+            for d in mp.directions:
+                if d.kind == "harmony":
+                    harm_pred_count += 1
+                    c_p_harm_bag[d.value] = c_p_harm_bag.get(d.value, 0) + 1
             v03_counts["fb"][1] += len(mp.figured_bass)
             v03_counts["pedal"][1] += len(mp.pedals)
             v03_counts["mrep"][1] += len(mp.measure_repeats)
@@ -3016,6 +3056,10 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             expr_counts["text"][2] += sum(len(n.lyrics) for n in mg.notes) + sum(
                 1 for d in mg.directions if d.kind in ("harmony", "tempo", "rehearsal", "words")
             )
+            for d in mg.directions:
+                if d.kind == "harmony":
+                    harm_gt_count += 1
+                    c_g_harm_bag[d.value] = c_g_harm_bag.get(d.value, 0) + 1
             v03_counts["fb"][2] += len(mg.figured_bass)
             v03_counts["pedal"][2] += len(mg.pedals)
             v03_counts["mrep"][2] += len(mg.measure_repeats)
@@ -3320,6 +3364,9 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
                     lk = ("lyr", n.staff, on_n, on_d, syl)
                     c_p_txt[lk] = c_p_txt.get(lk, 0) + 1
                     n_p_txt += 1
+        c_p_harm_exact: dict[Hashable, int] = {}
+        c_p_harm_bar: dict[Hashable, int] = {}
+        n_p_harm_m = 0
         for d in mp.directions:
             if d.kind == "tempo":
                 lk = (d.kind, d.staff, d.value)
@@ -3329,6 +3376,13 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
                 lk = (d.kind, d.staff, d.onset.numerator, d.onset.denominator, d.value)
                 c_p_txt[lk] = c_p_txt.get(lk, 0) + 1
                 n_p_txt += 1
+                if d.kind == "harmony":
+                    hek = (d.staff, d.onset.numerator, d.onset.denominator, d.value)
+                    c_p_harm_exact[hek] = c_p_harm_exact.get(hek, 0) + 1
+                    hbk = (d.staff, d.value)
+                    c_p_harm_bar[hbk] = c_p_harm_bar.get(hbk, 0) + 1
+                    c_p_harm_bag[d.value] = c_p_harm_bag.get(d.value, 0) + 1
+                    n_p_harm_m += 1
         c_g_txt: dict[Hashable, int] = {}
         n_g_txt = 0
         for n in mg_notes:
@@ -3339,6 +3393,9 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
                     lk = ("lyr", n.staff, on_n, on_d, syl)
                     c_g_txt[lk] = c_g_txt.get(lk, 0) + 1
                     n_g_txt += 1
+        c_g_harm_exact: dict[Hashable, int] = {}
+        c_g_harm_bar: dict[Hashable, int] = {}
+        n_g_harm_m = 0
         for d in mg.directions:
             if d.kind == "tempo":
                 lk = (d.kind, d.staff, d.value)
@@ -3348,6 +3405,18 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
                 lk = (d.kind, d.staff, d.onset.numerator, d.onset.denominator, d.value)
                 c_g_txt[lk] = c_g_txt.get(lk, 0) + 1
                 n_g_txt += 1
+                if d.kind == "harmony":
+                    hek = (d.staff, d.onset.numerator, d.onset.denominator, d.value)
+                    c_g_harm_exact[hek] = c_g_harm_exact.get(hek, 0) + 1
+                    hbk = (d.staff, d.value)
+                    c_g_harm_bar[hbk] = c_g_harm_bar.get(hbk, 0) + 1
+                    c_g_harm_bag[d.value] = c_g_harm_bag.get(d.value, 0) + 1
+                    n_g_harm_m += 1
+        if n_p_harm_m and n_g_harm_m:
+            harm_exact_matched += _multiset_intersection_size(c_p_harm_exact, c_g_harm_exact)
+            harm_bar_matched += _multiset_intersection_size(c_p_harm_bar, c_g_harm_bar)
+        harm_pred_count += n_p_harm_m
+        harm_gt_count += n_g_harm_m
         if n_p_txt and n_g_txt:
             expr_counts["text"][0] += _multiset_intersection_size(c_p_txt, c_g_txt)
         expr_counts["text"][1] += n_p_txt
@@ -3514,6 +3583,27 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     tuplet_f1: float | None = (
         _f1_from_counts(tuplet_matched, tuplet_pred, tuplet_gt)
         if (tuplet_pred > 0 or tuplet_gt > 0)
+        else None
+    )
+    has_harm = harm_pred_count > 0 or harm_gt_count > 0
+    harm_f1: float | None = (
+        _f1_from_counts(harm_exact_matched, harm_pred_count, harm_gt_count)
+        if has_harm
+        else None
+    )
+    harm_bar_f1: float | None = (
+        _f1_from_counts(harm_bar_matched, harm_pred_count, harm_gt_count)
+        if has_harm
+        else None
+    )
+    harm_bag_matched = (
+        _multiset_intersection_size(c_p_harm_bag, c_g_harm_bag)
+        if (harm_pred_count and harm_gt_count)
+        else 0
+    )
+    harm_bag_f1: float | None = (
+        _f1_from_counts(harm_bag_matched, harm_pred_count, harm_gt_count)
+        if has_harm
         else None
     )
     f1_figured_bass = _f1_from_counts(*v03_counts["fb"])
@@ -3737,6 +3827,10 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         f1_part_name=f1_part_name,
         f1_instrument_name=f1_instrument_name,
         tuplet_f1=tuplet_f1,
+        harm_f1=harm_f1,
+        harm_bar_f1=harm_bar_f1,
+        harm_bag_f1=harm_bag_f1,
+        n_gt_harm=harm_gt_count,
     )
 
 
@@ -3782,6 +3876,12 @@ def score_musicxml_pair(
         gt_has_tuplets = any(
             n.tuplet is not None for m in pruned_gt.measures for n in m.notes
         )
+        gt_n_harm = sum(
+            1
+            for m in pruned_gt.measures
+            for d in m.directions
+            if d.kind == "harmony"
+        )
         return PageMetrics(
             page_id=page_id,
             work_id=work_id,
@@ -3814,6 +3914,10 @@ def score_musicxml_pair(
             engraving_variance=dict(engraving_variance) if isinstance(engraving_variance, Mapping) else None,
             dpi_bucket=dpi_bucket,
             tuplet_f1=0.0 if gt_has_tuplets else None,
+            harm_f1=0.0 if gt_n_harm > 0 else None,
+            harm_bar_f1=0.0 if gt_n_harm > 0 else None,
+            harm_bag_f1=0.0 if gt_n_harm > 0 else None,
+            n_gt_harm=gt_n_harm,
         )
 
     res = align_and_score_cer(pred_score, raw_gt)
@@ -3849,4 +3953,8 @@ def score_musicxml_pair(
         engraving_variance=dict(engraving_variance) if isinstance(engraving_variance, Mapping) else None,
         dpi_bucket=dpi_bucket,
         tuplet_f1=res.tuplet_f1,
+        harm_f1=res.harm_f1,
+        harm_bar_f1=res.harm_bar_f1,
+        harm_bag_f1=res.harm_bag_f1,
+        n_gt_harm=res.n_gt_harm,
     )

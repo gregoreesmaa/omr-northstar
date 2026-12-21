@@ -593,7 +593,14 @@ def validate_report(report: Mapping[str, Any]) -> list[str]:
                 v = ax.get(k)
                 if not _is_number(v) or not (0.0 <= float(v) <= 1.0):
                     errors.append(f"layer1_headline.axes_macro.{k}: must be in [0, 1], got {v!r}")
-            for k in ("s_expr_music", "s_expr_text", "s_expr_text_nonempty"):
+            for k in (
+                "s_expr_music",
+                "s_expr_text",
+                "s_expr_text_nonempty",
+                "harm_f1",
+                "harm_bar_f1",
+                "harm_bag_f1",
+            ):
                 if k in ax and ax[k] is not None:
                     v = ax[k]
                     if not _is_number(v) or not (0.0 <= float(v) <= 1.0):
@@ -861,6 +868,37 @@ def validate_report(report: Mapping[str, Any]) -> list[str]:
                     elif (not ncg["nc_pass"]) and nmhr_val == 0.0 and nc_fp_val == 0:
                         errors.append(
                             "nc_gate.nc_pass: cannot be False when n_pages > 0, nmhr == 0, and nc_fp == 0"
+                        )
+
+    # Optional top-level harmony_telemetry object
+    if "harmony_telemetry" in report:
+        ht = report["harmony_telemetry"]
+        if not isinstance(ht, Mapping):
+            errors.append("report: harmony_telemetry must be an object")
+        else:
+            allowed_ht_keys = {
+                "harm_f1",
+                "harm_bar_f1",
+                "harm_bag_f1",
+                "harm_pages_gt",
+                "harm_pages_eval",
+            }
+            for hk in ht:
+                if hk not in allowed_ht_keys:
+                    errors.append(f"harmony_telemetry: unknown field {hk!r}")
+            for hk in ("harm_f1", "harm_bar_f1", "harm_bag_f1"):
+                if ht.get(hk) is not None:
+                    hv = ht[hk]
+                    if not _is_number(hv) or not (0.0 <= float(hv) <= 1.0):
+                        errors.append(
+                            f"harmony_telemetry.{hk}: must be in [0, 1], got {hv!r}"
+                        )
+            for ik in ("harm_pages_gt", "harm_pages_eval"):
+                if ik in ht:
+                    iv = ht[ik]
+                    if not isinstance(iv, int) or isinstance(iv, bool) or iv < 0:
+                        errors.append(
+                            f"harmony_telemetry.{ik}: must be integer >= 0, got {iv!r}"
                         )
 
     # Optional top-level provenance object

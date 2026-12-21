@@ -49,6 +49,10 @@ def _make_page(
     engraving_variance: dict | None = None,
     dpi_bucket: str | None = None,
     tuplet_f1: float | None = None,
+    harm_f1: float | None = None,
+    harm_bar_f1: float | None = None,
+    harm_bag_f1: float | None = None,
+    n_gt_harm: int | None = None,
 ) -> PageMetrics:
     return PageMetrics(
         page_id=page_id,
@@ -79,6 +83,10 @@ def _make_page(
         engraving_variance=engraving_variance,
         dpi_bucket=dpi_bucket,
         tuplet_f1=tuplet_f1,
+        harm_f1=harm_f1,
+        harm_bar_f1=harm_bar_f1,
+        harm_bag_f1=harm_bag_f1,
+        n_gt_harm=n_gt_harm,
     )
 
 
@@ -691,6 +699,207 @@ class TestEngravingVarianceBreakdown(unittest.TestCase):
             self.assertAlmostEqual(evb["delta_engraver_backend"], 1.0, places=4)
             self.assertIn("dpi_250_300", evb["by_dpi_bucket"])
             self.assertIn("dpi_150_185", evb["by_dpi_bucket"])
+
+
+class TestHarmonyTelemetryAggregation(unittest.TestCase):
+    """Verify aggregate harmony_telemetry and axes_macro forwarding without perturbing v0.3 NS."""
+
+    def test_harmony_telemetry_aggregation_preserves_headline_ns(self) -> None:
+        schema = json.loads(
+            (REPO_ROOT / "schemas" / "report.schema.json").read_text(encoding="utf-8")
+        )
+        self.assertIn("harmony_telemetry", schema["properties"])
+        ax_props = schema["properties"]["layer1_headline"]["properties"]["axes_macro"]["properties"]
+        for hk in ("harm_f1", "harm_bar_f1", "harm_bag_f1"):
+            self.assertIn(hk, ax_props)
+
+        base_pages = [
+            _make_page(f"p_{d}", work_id=f"w_{d}", domain=d)
+            for d in ("CDR", "ALS", "RWP", "HWM")
+        ]
+        rep_base = build_report(base_pages, system_name="base", n_boot=20)
+        self.assertEqual(validate_report(rep_base), [])
+        self.assertIsNone(rep_base["harmony_telemetry"]["harm_f1"])
+        self.assertEqual(rep_base["harmony_telemetry"]["harm_pages_gt"], 0)
+        self.assertEqual(rep_base["harmony_telemetry"]["harm_pages_eval"], 0)
+
+        # Page 1 has piled chords (bag=1.0, bar=0.25, exact=0.25); Page 2 has exact (1.0);
+        # Pages 3-4 have no harmony (None); NC page has hallucinated harmony (must be excluded).
+        harm_pages = [
+            PageMetrics.from_dict(
+                {
+                    "page_id": "p_CDR",
+                    "work_id": "w_CDR",
+                    "domain": "CDR",
+                    "tier": "T2",
+                    "s_note": 0.90,
+                    "s_struct": 0.90,
+                    "s_expr": 0.90,
+                    "s_play": 0.90,
+                    "wfpp": 5.0,
+                    "transcribe_cost": 100.0,
+                    "harm_f1": 0.25,
+                    "harm_bar_f1": 0.25,
+                    "harm_bag_f1": 1.0,
+                    "n_gt_harm": 4,
+                }
+            ),
+            PageMetrics.from_dict(
+                {
+                    "page_id": "p_ALS",
+                    "work_id": "w_ALS",
+                    "domain": "ALS",
+                    "tier": "T2",
+                    "s_note": 0.90,
+                    "s_struct": 0.90,
+                    "s_expr": 0.90,
+                    "s_play": 0.90,
+                    "wfpp": 5.0,
+                    "transcribe_cost": 100.0,
+                    "harm_f1": 1.0,
+                    "harm_bar_f1": 1.0,
+                    "harm_bag_f1": 1.0,
+                    "n_gt_harm": 2,
+                }
+            ),
+            _make_page("p_RWP", work_id="w_RWP", domain="RWP"),
+            _make_page("p_HWM", work_id="w_HWM", domain="HWM"),
+            _make_page(
+                "nc_harm",
+                work_id="w_nc",
+                domain="CDR",
+                tier="T0",
+                n_gt=0,
+                n_pred=0,
+                m_gt=0,
+                m_pred=0,
+                wfpp=0.0,
+                transcribe_cost=0.0,
+                is_negative_control=True,
+                harm_f1=0.0,
+                harm_bar_f1=0.0,
+                harm_bag_f1=0.0,
+                n_gt_harm=0,
+            ),
+        ]
+        rep_harm = build_report(harm_pages, system_name="harm", n_boot=20)
+        self.assertEqual(validate_report(rep_harm), [])
+
+        # Frozen v0.3 headline NS is completely unchanged
+        self.assertEqual(
+            rep_harm["layer1_headline"]["ns_score"],
+            rep_base["layer1_headline"]["ns_score"],
+        )
+
+        ht = rep_harm["harmony_telemetry"]
+        ax = rep_harm["layer1_headline"]["axes_macro"]
+        self.assertAlmostEqual(ht["harm_f1"], 0.625, places=4)
+        self.assertAlmostEqual(ht["harm_bar_f1"], 0.625, places=4)
+        self.assertAlmostEqual(ht["harm_bag_f1"], 1.0, places=4)
+        self.assertEqual(ht["harm_pages_gt"], 2)
+        self.assertEqual(ht["harm_pages_eval"], 2)
+        self.assertAlmostEqual(ax["harm_f1"], 0.625, places=4)
+        self.assertAlmostEqual(ax["harm_bar_f1"], 0.625, places=4)
+        self.assertAlmostEqual(ax["harm_bag_f1"], 1.0, places=4)
+
+        # Invalid harmony_telemetry catches validator errors
+        bad_rep = json.loads(json.dumps(rep_harm))
+        bad_rep["harmony_telemetry"]["harm_bar_f1"] = 1.5
+        bad_rep["harmony_telemetry"]["harm_pages_gt"] = -1
+        bad_rep["harmony_telemetry"]["extra"] = 1
+        errs = validate_report(bad_rep)
+        self.assertTrue(any("harmony_telemetry.harm_bar_f1" in e for e in errs), errs)
+        self.assertTrue(any("harmony_telemetry.harm_pages_gt" in e for e in errs), errs)
+        self.assertTrue(any("harmony_telemetry: unknown field" in e for e in errs), errs)
+
+    def test_eval_dir_harmony_end_to_end_and_scorecard(self) -> None:
+        import tempfile
+        from omr_northstar import cli
+
+        gt_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<score-partwise version="3.1">'
+            '<part-list><score-part id="P1"><part-name>P1</part-name></score-part></part-list>'
+            '<part id="P1">'
+            '<measure number="1">'
+            '<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>'
+            '<harmony><root><root-step>C</root-step></root><kind>major</kind>'
+            '<bass><bass-step>E</bass-step></bass><staff>1</staff></harmony>'
+            '<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note>'
+            '</measure>'
+            '<measure number="2">'
+            '<harmony><root><root-step>G</root-step></root><kind>dominant</kind><staff>1</staff></harmony>'
+            '<note><pitch><step>G</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note>'
+            '</measure>'
+            '</part></score-partwise>'
+        )
+        pred_piled_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<score-partwise version="3.1">'
+            '<part-list><score-part id="P1"><part-name>P1</part-name></score-part></part-list>'
+            '<part id="P1">'
+            '<measure number="1">'
+            '<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>'
+            '<harmony><root><root-step>C</root-step></root><kind>major</kind>'
+            '<bass><bass-step>E</bass-step></bass><staff>1</staff></harmony>'
+            '<harmony><root><root-step>G</root-step></root><kind>dominant</kind><staff>1</staff></harmony>'
+            '<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note>'
+            '</measure>'
+            '<measure number="2">'
+            '<note><pitch><step>G</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note>'
+            '</measure>'
+            '</part></score-partwise>'
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            gt_dir = root / "gt"
+            pred_dir = root / "pred"
+            gt_dir.mkdir()
+            pred_dir.mkdir()
+            (gt_dir / "p_harm.musicxml").write_text(gt_xml, encoding="utf-8")
+            (pred_dir / "p_harm.musicxml").write_text(pred_piled_xml, encoding="utf-8")
+            manifest = {
+                "schema_version": "1.0.0",
+                "benchmark_version": "0.3.0",
+                "split": "dev-v1",
+                "canary": "OMR_NS_V1_CANARY_DO_NOT_TRAIN",
+                "pages": [
+                    {
+                        "page_id": "p_harm",
+                        "work_id": "w_harm",
+                        "domain": "CDR",
+                        "complexity_tier": "T2",
+                    }
+                ],
+            }
+            manifest_path = root / "manifest.json"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            out_path = root / "report.json"
+            rc = cli.main(
+                [
+                    "eval-dir",
+                    "--manifest",
+                    str(manifest_path),
+                    "--pred-dir",
+                    str(pred_dir),
+                    "--workers",
+                    "1",
+                    "--out",
+                    str(out_path),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            rep = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(validate_report(rep), [])
+            ht = rep["harmony_telemetry"]
+            self.assertAlmostEqual(ht["harm_bag_f1"], 1.0, places=4)
+            self.assertAlmostEqual(ht["harm_bar_f1"], 0.5, places=4)
+            self.assertAlmostEqual(ht["harm_f1"], 0.5, places=4)
+            self.assertEqual(ht["harm_pages_gt"], 1)
+            self.assertEqual(ht["harm_pages_eval"], 1)
+            scorecard = cli.format_scorecard(rep)
+            self.assertIn("Harmony Align", scorecard)
+            self.assertIn("harm_bag_f1=1.0000", scorecard)
 
 
 if __name__ == "__main__":

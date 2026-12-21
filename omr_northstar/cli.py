@@ -89,6 +89,20 @@ def format_scorecard(report: dict[str, Any]) -> str:
             "",
             f"Axes Macro      : S_note={ax['s_note']:.4f} | S_struct={ax['s_struct']:.4f} "
             f"| S_expr={ax['s_expr']:.4f} | S_play={ax['s_play']:.4f}",
+        ]
+    )
+    ht = report.get("harmony_telemetry") or {}
+    if ht.get("harm_f1") is not None or (ht.get("harm_pages_gt") or 0) > 0:
+        def _fmt_h(v: Any) -> str:
+            return f"{float(v):.4f}" if v is not None else "N/A"
+        lines.append(
+            f"Harmony Align   : harm_f1={_fmt_h(ht.get('harm_f1'))} "
+            f"| harm_bar_f1={_fmt_h(ht.get('harm_bar_f1'))} "
+            f"| harm_bag_f1={_fmt_h(ht.get('harm_bag_f1'))} "
+            f"| gt_pages={int(ht.get('harm_pages_gt') or 0)}"
+        )
+    lines.extend(
+        [
             f"Human Utility   : median_wFPP={hu['median_wfpp']:.2f} | P90={hu['p90_wfpp']:.2f} "
             f"| P99={hu['p99_wfpp']:.2f} | mean_NTSR={hu['mean_ntsr']:.3f} | NUPR={hu['nupr']*100:.1f}%",
             "",
@@ -243,6 +257,10 @@ def _make_unparseable_page(
     engraving_variance: Mapping[str, Any] | None = None,
     dpi_bucket: str | None = None,
     tuplet_f1: float | None = None,
+    harm_f1: float | None = None,
+    harm_bar_f1: float | None = None,
+    harm_bag_f1: float | None = None,
+    n_gt_harm: int | None = None,
 ) -> PageMetrics:
     unparseable_buckets = {
         k: (100.0 if k == "hallucination_truncation_pct" else 0.0)
@@ -278,6 +296,10 @@ def _make_unparseable_page(
         engraving_variance=dict(engraving_variance) if isinstance(engraving_variance, Mapping) else None,
         dpi_bucket=dpi_bucket,
         tuplet_f1=tuplet_f1,
+        harm_f1=harm_f1,
+        harm_bar_f1=harm_bar_f1,
+        harm_bag_f1=harm_bag_f1,
+        n_gt_harm=n_gt_harm,
     )
 
 
@@ -324,6 +346,9 @@ def _eval_single_page_task(
         gt_score = _prune_empty_gt_parts(raw_gt)
         gt_tc = float(sum(_measure_transcribe_cost(m) for m in gt_score.measures))
         gt_has_tuplets = any(n.tuplet is not None for m in gt_score.measures for n in m.notes)
+        gt_n_harm = sum(
+            1 for m in gt_score.measures for d in m.directions if d.kind == "harmony"
+        )
         return _make_unparseable_page(
             page_id=page_id,
             work_id=work_id,
@@ -340,6 +365,10 @@ def _eval_single_page_task(
             engraving_variance=engraving_variance,
             dpi_bucket=dpi_bucket,
             tuplet_f1=0.0 if gt_has_tuplets else None,
+            harm_f1=0.0 if gt_n_harm > 0 else None,
+            harm_bar_f1=0.0 if gt_n_harm > 0 else None,
+            harm_bag_f1=0.0 if gt_n_harm > 0 else None,
+            n_gt_harm=gt_n_harm,
         )
 
     pred_kind, pred_path = found
@@ -348,6 +377,9 @@ def _eval_single_page_task(
             gt_score = _prune_empty_gt_parts(raw_gt)
             gt_tc = float(sum(_measure_transcribe_cost(m) for m in gt_score.measures))
             gt_has_tuplets = any(n.tuplet is not None for m in gt_score.measures for n in m.notes)
+            gt_n_harm = sum(
+                1 for m in gt_score.measures for d in m.directions if d.kind == "harmony"
+            )
             if pred_kind == "empty_json":
                 sentinel = json.loads(pred_path.read_text(encoding="utf-8-sig"))
                 if not isinstance(sentinel, Mapping) or sentinel.get("has_music", False) is not False:
@@ -379,6 +411,7 @@ def _eval_single_page_task(
                     is_negative_control=True,
                     engraving_variance=engraving_variance,
                     dpi_bucket=dpi_bucket,
+                    n_gt_harm=gt_n_harm,
                 )
             return PageMetrics(
                 page_id=page_id,
@@ -407,6 +440,10 @@ def _eval_single_page_task(
                 engraving_variance=engraving_variance,
                 dpi_bucket=dpi_bucket,
                 tuplet_f1=0.0 if gt_has_tuplets else None,
+                harm_f1=0.0 if gt_n_harm > 0 else None,
+                harm_bar_f1=0.0 if gt_n_harm > 0 else None,
+                harm_bag_f1=0.0 if gt_n_harm > 0 else None,
+                n_gt_harm=gt_n_harm,
             )
         pred_xml = read_musicxml_text(pred_path)
         return score_musicxml_pair(
@@ -429,6 +466,9 @@ def _eval_single_page_task(
         gt_score = _prune_empty_gt_parts(raw_gt)
         gt_tc = float(sum(_measure_transcribe_cost(m) for m in gt_score.measures))
         gt_has_tuplets = any(n.tuplet is not None for m in gt_score.measures for n in m.notes)
+        gt_n_harm = sum(
+            1 for m in gt_score.measures for d in m.directions if d.kind == "harmony"
+        )
         return _make_unparseable_page(
             page_id=page_id,
             work_id=work_id,
@@ -445,6 +485,10 @@ def _eval_single_page_task(
             engraving_variance=engraving_variance,
             dpi_bucket=dpi_bucket,
             tuplet_f1=0.0 if gt_has_tuplets else None,
+            harm_f1=0.0 if gt_n_harm > 0 else None,
+            harm_bar_f1=0.0 if gt_n_harm > 0 else None,
+            harm_bag_f1=0.0 if gt_n_harm > 0 else None,
+            n_gt_harm=gt_n_harm,
         )
 
 

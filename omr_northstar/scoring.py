@@ -112,6 +112,10 @@ class PageMetrics:
     engraving_variance: Mapping[str, Any] | None = None
     dpi_bucket: str | None = None
     tuplet_f1: float | None = None
+    harm_f1: float | None = None
+    harm_bar_f1: float | None = None
+    harm_bag_f1: float | None = None
+    n_gt_harm: int | None = None
 
     def __post_init__(self) -> None:
         _require_finite("s_note", self.s_note)
@@ -140,6 +144,14 @@ class PageMetrics:
                 _require_finite(f"error_buckets[{k!r}]", v)
         if self.tuplet_f1 is not None:
             _require_unit_interval("tuplet_f1", self.tuplet_f1)
+        for _harm_k in ("harm_f1", "harm_bar_f1", "harm_bag_f1"):
+            _harm_v = getattr(self, _harm_k)
+            if _harm_v is not None:
+                _require_unit_interval(_harm_k, _harm_v)
+        if self.n_gt_harm is not None and self.n_gt_harm < 0:
+            raise ValueError(
+                f"n_gt_harm must be non-negative (>= 0), got {self.n_gt_harm!r}."
+            )
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "PageMetrics":
@@ -209,6 +221,26 @@ class PageMetrics:
             tuplet_f1=(
                 float(data["tuplet_f1"])
                 if data.get("tuplet_f1") is not None
+                else None
+            ),
+            harm_f1=(
+                float(data["harm_f1"])
+                if data.get("harm_f1") is not None
+                else None
+            ),
+            harm_bar_f1=(
+                float(data["harm_bar_f1"])
+                if data.get("harm_bar_f1") is not None
+                else None
+            ),
+            harm_bag_f1=(
+                float(data["harm_bag_f1"])
+                if data.get("harm_bag_f1") is not None
+                else None
+            ),
+            n_gt_harm=(
+                int(data["n_gt_harm"])
+                if data.get("n_gt_harm") is not None
                 else None
             ),
         )
@@ -1107,6 +1139,9 @@ def build_report(
         "s_expr_music": None,
         "s_expr_text": None,
         "s_expr_text_nonempty": None,
+        "harm_f1": None,
+        "harm_bar_f1": None,
+        "harm_bag_f1": None,
     }
     expr_music_vals = [r.page.s_expr_music for r in results if r.page.s_expr_music is not None]
     if expr_music_vals:
@@ -1125,6 +1160,25 @@ def build_report(
         axes_macro["s_expr_text_nonempty"] = round(
             sum(expr_text_nonempty_vals) / len(expr_text_nonempty_vals), 4
         )
+    harm_f1_vals = [r.page.harm_f1 for r in results if r.page.harm_f1 is not None]
+    if harm_f1_vals:
+        axes_macro["harm_f1"] = round(sum(harm_f1_vals) / len(harm_f1_vals), 4)
+    harm_bar_f1_vals = [r.page.harm_bar_f1 for r in results if r.page.harm_bar_f1 is not None]
+    if harm_bar_f1_vals:
+        axes_macro["harm_bar_f1"] = round(sum(harm_bar_f1_vals) / len(harm_bar_f1_vals), 4)
+    harm_bag_f1_vals = [r.page.harm_bag_f1 for r in results if r.page.harm_bag_f1 is not None]
+    if harm_bag_f1_vals:
+        axes_macro["harm_bag_f1"] = round(sum(harm_bag_f1_vals) / len(harm_bag_f1_vals), 4)
+    harm_pages_gt = sum(
+        1 for r in results if r.page.n_gt_harm is not None and r.page.n_gt_harm > 0
+    )
+    harmony_telemetry = {
+        "harm_f1": axes_macro["harm_f1"],
+        "harm_bar_f1": axes_macro["harm_bar_f1"],
+        "harm_bag_f1": axes_macro["harm_bag_f1"],
+        "harm_pages_gt": harm_pages_gt,
+        "harm_pages_eval": max(len(harm_f1_vals), len(harm_bar_f1_vals), len(harm_bag_f1_vals)),
+    }
 
     # Layer 4: Catastrophic Failure Rate by reason across music pages
     cf_reason_counts: dict[str, int] = {k: 0 for k in CF_REASON_KEYS}
@@ -1142,6 +1196,7 @@ def build_report(
         "split": split,
         "system_name": system_name,
         "nc_gate": nc_gate,
+        "harmony_telemetry": harmony_telemetry,
         "layer1_headline": {
             "ns_score": round(ns.ns_score, 4),
             "ns_ci95": (
