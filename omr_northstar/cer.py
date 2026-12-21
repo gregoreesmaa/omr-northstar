@@ -160,13 +160,18 @@ def _validate_staff_number(staff_num: int, label: str = "staff") -> int:
     return clamped
 
 
+def _is_print_object_no(elem: ET.Element) -> bool:
+    """Return True when an XML element explicitly suppresses rendering via print-object='no'."""
+    return elem.attrib.get("print-object", "").strip().lower() == "no"
+
+
 def _parse_harmony_pitch_part(
     elem: ET.Element | None, step_tag: str, alter_tag: str, label: str
 ) -> str:
     """Parse <root> or <bass> child elements into canonical '<step><alter>' string."""
     if elem is None:
         return ""
-    step = _nfc(_child_text(elem, step_tag))
+    step = _nfc(_child_text(elem, step_tag)).upper()
     if not step:
         return ""
     alt_raw = _child_text(elem, alter_tag)
@@ -248,22 +253,193 @@ def _base_part_id(part_id: str) -> str:
     return part_id
 
 
+_WARN_AND_PUA_RE = re.compile(r"\u26a0[\ufe0e\ufe0f]?|[\ue000-\uf8ff]")
+_WORDS_ABBREV_DOT_RE = re.compile(
+    r"\b(rit|cresc|dim|accel|pizz|stacc|leg|espr|marc|dol|rall|ten|sim)\.(?=\s|$)"
+)
+_CA_SPACE_RE = re.compile(r"\bca\.\s*", re.IGNORECASE)
+_FB_ACC_MAP: dict[str, str] = {
+    "#": "sharp",
+    "♯": "sharp",
+    "sharp": "sharp",
+    "b": "flat",
+    "♭": "flat",
+    "flat": "flat",
+    "♮": "natural",
+    "natural": "natural",
+    "/": "slash",
+    "slash": "slash",
+    "\\": "back-slash",
+    "back-slash": "back-slash",
+    "##": "double-sharp",
+    "𝄪": "double-sharp",
+    "double-sharp": "double-sharp",
+    "bb": "flat-flat",
+    "𝄫": "flat-flat",
+    "flat-flat": "flat-flat",
+}
+
+
 def _nfc(text: str) -> str:
     """Normalize textual annotations to Unicode NFC."""
     return unicodedata.normalize("NFC", text)
 
 
+def _clean_music_text(text: str) -> str:
+    """Strip PUA/warning artifacts, normalize symbols/quotes/dashes, collapse whitespace."""
+    cleaned = _WARN_AND_PUA_RE.sub("", text)
+    s = unicodedata.normalize("NFKC", cleaned)
+    s = s.replace("\u2018", "'").replace("\u2019", "'")
+    s = s.replace("\u201c", '"').replace("\u201d", '"')
+    s = s.replace("\u2013", "-").replace("\u2014", "-")
+    s = s.replace("\U0001d10c", " coda ").replace("\U0001d10b", " segno ")
+    return " ".join(s.split())
+
+
+def _norm_text_for_cer(s: str, *, is_words: bool = False) -> str:
+    """Normalize textual annotations for fair soft-CER matching."""
+    t = _clean_music_text(s).lower()
+    if is_words and t:
+        t = _WORDS_ABBREV_DOT_RE.sub(r"\1", t)
+    return t
+
+
+def _levenshtein(a: str, b: str) -> int:
+    """Compute exact Levenshtein edit distance between two short strings."""
+    if a == b:
+        return 0
+    la, lb = len(a), len(b)
+    if la == 0:
+        return lb
+    if lb == 0:
+        return la
+    if la < lb:
+        a, b = b, a
+        la, lb = lb, la
+    prev = list(range(lb + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i] + [0] * lb
+        for j, cb in enumerate(b, 1):
+            cost = 0 if ca == cb else 1
+            curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+        prev = curr
+    return prev[lb]
+
+
+def _char_sim(a: str, b: str) -> float:
+    """Normalized character similarity in [0.0, 1.0]."""
+    if a == b:
+        return 1.0
+    denom = max(len(a), len(b), 1)
+    return max(0.0, 1.0 - (_levenshtein(a, b) / denom))
+
+
+def _canonicalize_volta(raw: str) -> str | None:
+    """Canonicalize volta <ending> numbers into comma-separated tokens (e.g. '1,2')."""
+    s = _nfc(raw).strip()
+    if not s:
+        return None
+    parts = [
+        tok.strip().rstrip(".")
+        for tok in re.split(r"[,/\-\s]+", s)
+        if tok.strip().rstrip(".")
+    ]
+    if not parts:
+        return None
+    return ",".join(parts)
+
+
+_BOILERPLATE_PART_LABELS: frozenset[str] = frozenset(
+    {"decoded", "musicxml part", "part 1", "unnamed", "empty"}
+)
+_BOILERPLATE_PART_ID_RE = re.compile(r"^(?:p|part\s*)\d+$")
+_FILENAME_TITLE_EXTS: tuple[str, ...] = (
+    ".mxl",
+    ".xml",
+    ".musicxml",
+    ".mscx",
+    ".mscz",
+    ".pdf",
+)
+_BOILERPLATE_TITLES: frozenset[str] = frozenset({"untitled", "untitled score"})
+_BOILERPLATE_AUTHOR_TOOLS: frozenset[str] = frozenset(
+    {
+        "music21",
+        "musescore",
+        "lilypond",
+        "verovio",
+        "finale",
+        "sibelius",
+        "dorico",
+        "unknown",
+    }
+)
+_BOILERPLATE_AUTHOR_TOOL_RE = re.compile(
+    r"^(?:music21|musescore|lilypond|verovio|finale|sibelius|dorico)(?:[\s/\-_]+v?\d.*)?$"
+)
+_BOILERPLATE_COPYRIGHTS: frozenset[str] = frozenset(
+    {
+        "©",
+        "(c)",
+        "copyright",
+        "copyright ©",
+        "copyright (c)",
+        "openscore (cc0)",
+        "cc0",
+        "cc0-1.0",
+        "cc0 1.0",
+        "public domain",
+        "unknown",
+    }
+)
+
+
+def _is_boilerplate_metadata(kind: str, norm: str) -> bool:
+    """Return True if a normalized page/header metadata string is synthetic boilerplate."""
+    if not norm:
+        return True
+    if kind == "title":
+        return norm.endswith(_FILENAME_TITLE_EXTS) or norm in _BOILERPLATE_TITLES
+    if kind == "author":
+        if norm in _BOILERPLATE_AUTHOR_TOOLS or _BOILERPLATE_AUTHOR_TOOL_RE.match(norm):
+            return True
+        if (
+            "transcribed from the imslp" in norm
+            or "transcribed from imslp" in norm
+            or norm.startswith("transcribed from ")
+            or norm.startswith(("http://", "https://"))
+        ):
+            return True
+        if "imslp" in norm and (
+            "transcribed" in norm
+            or "source:" in norm
+            or "http://" in norm
+            or "https://" in norm
+            or "#" in norm
+        ):
+            return True
+        return False
+    if kind == "copyright":
+        return norm in _BOILERPLATE_COPYRIGHTS
+    return False
+
+
 def _norm_label(text: str) -> str:
-    """Normalize part/instrument labels (NFC + collapsed whitespace + casefold)."""
-    return _nfc(" ".join(text.split())).casefold()
+    """Normalize part/instrument labels (NFKC + accidentals + collapsed whitespace + casefold)."""
+    s = unicodedata.normalize("NFKC", " ".join(text.split())).casefold()
+    s = s.replace("♭", "b").replace("♯", "#")
+    s = s.replace("-flat", "b").replace("-sharp", "#")
+    if s in _BOILERPLATE_PART_LABELS or _BOILERPLATE_PART_ID_RE.match(s):
+        return ""
+    return s
 
 
-def _f1_from_counts(matched: int, n_pred: int, n_gt: int) -> float:
+def _f1_from_counts(matched: int | float, n_pred: int, n_gt: int) -> float:
     if n_pred == 0 and n_gt == 0:
         return 1.0
     if n_pred == 0 or n_gt == 0:
         return 0.0
-    return (2.0 * matched) / (n_pred + n_gt)
+    return min(1.0, max(0.0, (2.0 * matched) / (n_pred + n_gt)))
 
 
 def _multiset_intersection_size(
@@ -319,6 +495,15 @@ class CERPartInfo:
     part_abbreviation: str = ""
     instrument_names: tuple[str, ...] = ()
     instrument_sounds: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CERPageMetadata:
+    """Canonical visible page/header textual metadata (titles, authors, copyrights)."""
+
+    titles: list[str] = field(default_factory=list)
+    authors: list[str] = field(default_factory=list)
+    copyrights: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -463,6 +648,7 @@ class CERScore:
     num_staves: int = 1
     system_breaks: tuple[int, ...] = ()
     part_info: dict[str, CERPartInfo] = field(default_factory=dict)
+    page_metadata: CERPageMetadata = field(default_factory=CERPageMetadata)
 
     @property
     def total_notes(self) -> int:
@@ -517,6 +703,18 @@ class CERAlignmentResult:
     harm_bar_f1: float | None = None
     harm_bag_f1: float | None = None
     n_gt_harm: int = 0
+    text_lyric_f1: float | None = None
+    text_words_f1: float | None = None
+    text_tempo_f1: float | None = None
+    text_rehearsal_f1: float | None = None
+    figured_bass_f1: float | None = None
+    pedal_f1: float | None = None
+    volta_f1: float | None = None
+    part_name_f1: float | None = None
+    meta_title_f1: float | None = None
+    meta_author_f1: float | None = None
+    meta_copyright_f1: float | None = None
+    meta_f1: float | None = None
 
 
 def _split_multistaff_part(
@@ -868,6 +1066,81 @@ def parse_musicxml(xml_str: str) -> CERScore:
             "expected <score-partwise> or <score-timewise>."
         )
 
+    # Parse page/header metadata (titles, authors, copyrights) with boilerplate & @page>1 filtering
+    meta_buckets: dict[str, list[str]] = {"title": [], "author": [], "copyright": []}
+    meta_seen: dict[str, set[str]] = {"title": set(), "author": set(), "copyright": set()}
+
+    def _add_page_meta(kind: str, raw_text: str) -> None:
+        cleaned = _clean_music_text(raw_text)
+        if not cleaned:
+            return
+        norm = _norm_text_for_cer(cleaned, is_words=False)
+        if _is_boilerplate_metadata(kind, norm):
+            return
+        if norm not in meta_seen[kind]:
+            meta_seen[kind].add(norm)
+            meta_buckets[kind].append(cleaned)
+
+    work_el = _find_child(root, "work")
+    if work_el is not None:
+        wt_el = _find_child(work_el, "work-title")
+        if wt_el is not None and not _is_print_object_no(wt_el):
+            _add_page_meta("title", "".join(wt_el.itertext()))
+
+    mt_el = _find_child(root, "movement-title")
+    if mt_el is not None and not _is_print_object_no(mt_el):
+        _add_page_meta("title", "".join(mt_el.itertext()))
+
+    ident_el = _find_child(root, "identification")
+    if ident_el is not None:
+        for cr_el in _iter_children(ident_el, "creator"):
+            if not _is_print_object_no(cr_el):
+                _add_page_meta("author", "".join(cr_el.itertext()))
+        for r_el in _iter_children(ident_el, "rights"):
+            if not _is_print_object_no(r_el):
+                _add_page_meta("copyright", "".join(r_el.itertext()))
+
+    for credit_el in _iter_children(root, "credit"):
+        if _is_print_object_no(credit_el):
+            continue
+        page_attr = credit_el.attrib.get("page", "").strip()
+        if page_attr:
+            try:
+                page_num = _parse_int(page_attr, 1)
+            except ValueError:
+                page_num = 1
+            if page_num != 1:
+                continue
+        ctypes = {
+            _nfc(" ".join((ct.text or "").split())).lower()
+            for ct in _iter_children(credit_el, "credit-type")
+            if (ct.text or "").strip()
+        }
+        if not ctypes:
+            continue
+        cw_parts: list[str] = []
+        for cw_el in _iter_children(credit_el, "credit-words"):
+            if _is_print_object_no(cw_el):
+                continue
+            piece = "".join(cw_el.itertext())
+            if piece and piece.strip():
+                cw_parts.append(piece)
+        if not cw_parts:
+            continue
+        credit_txt = " ".join(cw_parts)
+        if ctypes & {"title", "subtitle"}:
+            _add_page_meta("title", credit_txt)
+        if ctypes & {"composer", "lyricist", "arranger"}:
+            _add_page_meta("author", credit_txt)
+        if "rights" in ctypes:
+            _add_page_meta("copyright", credit_txt)
+
+    page_metadata = CERPageMetadata(
+        titles=meta_buckets["title"],
+        authors=meta_buckets["author"],
+        copyrights=meta_buckets["copyright"],
+    )
+
     # Parse <part-list><score-part> metadata (part-name, part-abbreviation, instrument-name/sound)
     raw_part_info: dict[str, CERPartInfo] = {}
     part_list_el = _find_child(root, "part-list")
@@ -876,7 +1149,12 @@ def parse_musicxml(xml_str: str) -> CERScore:
             sp_id = sp_el.attrib.get("id", "").strip()
             if not sp_id:
                 continue
-            p_name = _nfc(" ".join(_child_text(sp_el, "part-name").split()))
+            pn_el = _find_child(sp_el, "part-name")
+            p_name = (
+                _nfc(" ".join((pn_el.text or "").split()))
+                if pn_el is not None and not _is_print_object_no(pn_el)
+                else ""
+            )
             p_abbr = _nfc(" ".join(_child_text(sp_el, "part-abbreviation").split()))
             inst_names: list[str] = []
             inst_sounds: list[str] = []
@@ -1218,8 +1496,17 @@ def parse_musicxml(xml_str: str) -> CERScore:
                     mapped_style = BAR_STYLE_MAP.get(style_txt, "regular") if style_txt else "regular"
                     rep_el = _find_child(child, "repeat")
                     end_el = _find_child(child, "ending")
-                    if end_el is not None and end_el.attrib.get("number"):
-                        volta = end_el.attrib["number"]
+                    if end_el is not None and not _is_print_object_no(end_el):
+                        end_raw = end_el.attrib.get("number", "") or (end_el.text or "")
+                        cand_volta = _canonicalize_volta(end_raw)
+                        if cand_volta is not None:
+                            volta = cand_volta
+                    for bl_sub in child:
+                        bl_tag = _local_tag(bl_sub.tag)
+                        if bl_tag in ("coda", "segno") and not _is_print_object_no(bl_sub):
+                            directions.append(
+                                CERDirection("words", bl_tag, 1, _snap_rational(cursor))
+                            )
                     if rep_el is not None:
                         direction = rep_el.attrib.get("direction", "").lower()
                         if direction == "forward":
@@ -1248,9 +1535,28 @@ def parse_musicxml(xml_str: str) -> CERScore:
                                 cursor + _parse_fraction(offset_txt) / (4 * divisions),
                             )
                         )
+                    words_buf: list[str] = []
+
+                    def _flush_words_buf() -> None:
+                        if not words_buf:
+                            return
+                        joined = _clean_music_text(" ".join(w for w in words_buf if w))
+                        words_buf.clear()
+                        if joined:
+                            directions.append(
+                                CERDirection("words", joined, dir_staff, dir_onset)
+                            )
+
                     for dt in _iter_children(child, "direction-type"):
                         for dt_child in dt:
                             dt_tag = _local_tag(dt_child.tag)
+                            if dt_tag == "words":
+                                if not _is_print_object_no(dt_child):
+                                    w_piece = "".join(dt_child.itertext())
+                                    if w_piece:
+                                        words_buf.append(w_piece)
+                                continue
+                            _flush_words_buf()
                             if dt_tag == "dynamics":
                                 for dyn_el in dt_child:
                                     dyn_name = _local_tag(dyn_el.tag)
@@ -1306,44 +1612,87 @@ def parse_musicxml(xml_str: str) -> CERScore:
                                 staff_ottava[dir_staff] = new_ott
                                 staff_ctx_cache.pop(dir_staff, None)
                             elif dt_tag == "metronome":
-                                pm = _nfc(_child_text(dt_child, "per-minute"))
-                                beat_unit = _nfc(_child_text(dt_child, "beat-unit"))
-                                bu_dots = len(_iter_children(dt_child, "beat-unit-dot"))
-                                if pm:
-                                    t_val = (
-                                        f"{beat_unit}{'.' * bu_dots}={pm}" if beat_unit else pm
-                                    )
-                                    directions.append(
-                                        CERDirection("tempo", t_val, dir_staff, dir_onset)
-                                    )
+                                if not _is_print_object_no(dt_child):
+                                    sides: list[list[str]] = []
+                                    pm_raw = ""
+                                    for m_sub in dt_child:
+                                        m_tag = _local_tag(m_sub.tag)
+                                        if m_tag == "beat-unit":
+                                            bu = _nfc((m_sub.text or "").strip()).lower()
+                                            if bu:
+                                                sides.append([bu])
+                                        elif m_tag == "beat-unit-dot":
+                                            if sides:
+                                                sides[-1][-1] = sides[-1][-1] + "."
+                                        elif m_tag == "beat-unit-tied":
+                                            tied_bu = _nfc(_child_text(m_sub, "beat-unit")).lower()
+                                            tied_dots = len(_iter_children(m_sub, "beat-unit-dot"))
+                                            if tied_bu:
+                                                tied_str = f"{tied_bu}{'.' * tied_dots}"
+                                                if sides:
+                                                    sides[-1].append(tied_str)
+                                                else:
+                                                    sides.append([tied_str])
+                                        elif m_tag == "per-minute":
+                                            pm_raw = _clean_music_text("".join(m_sub.itertext()))
+                                            if pm_raw:
+                                                pm_raw = _CA_SPACE_RE.sub("ca. ", pm_raw).strip()
+                                    lhs = "+".join(sides[0]) if len(sides) >= 1 else ""
+                                    if pm_raw:
+                                        t_val = f"{lhs}={pm_raw}" if lhs else pm_raw
+                                        directions.append(
+                                            CERDirection("tempo", t_val, dir_staff, dir_onset)
+                                        )
+                                    elif len(sides) >= 2:
+                                        rhs = "+".join(sides[1])
+                                        t_val = f"{lhs}={rhs}" if lhs else rhs
+                                        directions.append(
+                                            CERDirection("tempo", t_val, dir_staff, dir_onset)
+                                        )
                             elif dt_tag == "rehearsal":
-                                r_txt = _nfc((dt_child.text or "").strip())
-                                if r_txt:
+                                if not _is_print_object_no(dt_child):
+                                    r_txt = _clean_music_text("".join(dt_child.itertext()))
+                                    while len(r_txt) >= 2 and (
+                                        (r_txt[0] == "[" and r_txt[-1] == "]")
+                                        or (r_txt[0] == "(" and r_txt[-1] == ")")
+                                    ):
+                                        r_txt = r_txt[1:-1].strip()
+                                    if r_txt:
+                                        directions.append(
+                                            CERDirection("rehearsal", r_txt, dir_staff, dir_onset)
+                                        )
+                            elif dt_tag == "other-direction":
+                                if not _is_print_object_no(dt_child):
+                                    od_txt = _clean_music_text("".join(dt_child.itertext()))
+                                    if od_txt:
+                                        directions.append(
+                                            CERDirection("words", od_txt, dir_staff, dir_onset)
+                                        )
+                            elif dt_tag in ("coda", "segno"):
+                                if not _is_print_object_no(dt_child):
                                     directions.append(
-                                        CERDirection("rehearsal", r_txt, dir_staff, dir_onset)
-                                    )
-                            elif dt_tag == "words":
-                                w_txt = _nfc(" ".join((dt_child.text or "").split()))
-                                if w_txt:
-                                    directions.append(
-                                        CERDirection("words", w_txt, dir_staff, dir_onset)
+                                        CERDirection("words", dt_tag, dir_staff, dir_onset)
                                     )
                             elif dt_tag == "pedal":
-                                p_type = dt_child.attrib.get("type", "start").lower().strip()
-                                if p_type:
-                                    p_line = dt_child.attrib.get("line", "no").lower() == "yes"
-                                    p_sign = dt_child.attrib.get("sign", "no").lower() == "yes"
-                                    pedals_list.append(
-                                        CERPedal(
-                                            pedal_type=p_type,
-                                            staff=dir_staff,
-                                            onset=dir_onset,
-                                            line=p_line,
-                                            sign=p_sign,
+                                if not _is_print_object_no(dt_child):
+                                    p_type = dt_child.attrib.get("type", "start").lower().strip()
+                                    if p_type:
+                                        p_line = dt_child.attrib.get("line", "no").lower() == "yes"
+                                        p_sign = dt_child.attrib.get("sign", "no").lower() == "yes"
+                                        pedals_list.append(
+                                            CERPedal(
+                                                pedal_type=p_type,
+                                                staff=dir_staff,
+                                                onset=dir_onset,
+                                                line=p_line,
+                                                sign=p_sign,
+                                            )
                                         )
-                                    )
+                    _flush_words_buf()
 
                 elif tag == "figured-bass":
+                    if _is_print_object_no(child):
+                        continue
                     fb_staff = _validate_staff_number(
                         _parse_int(_child_text(child, "staff", "1"), 1), "figured-bass staff"
                     )
@@ -1358,9 +1707,11 @@ def parse_musicxml(xml_str: str) -> CERScore:
                     fb_parens = child.attrib.get("parentheses", "no").lower() == "yes"
                     figs: list[str] = []
                     for fig_el in _iter_children(child, "figure"):
-                        f_pref = _nfc(_child_text(fig_el, "prefix")).lower()
+                        f_pref_raw = _nfc(_child_text(fig_el, "prefix")).lower()
+                        f_pref = _FB_ACC_MAP.get(f_pref_raw, f_pref_raw)
                         f_num = _nfc(_child_text(fig_el, "figure-number"))
-                        f_suff = _nfc(_child_text(fig_el, "suffix")).lower()
+                        f_suff_raw = _nfc(_child_text(fig_el, "suffix")).lower()
+                        f_suff = _FB_ACC_MAP.get(f_suff_raw, f_suff_raw)
                         ext_el = _find_child(fig_el, "extend")
                         f_ext = (
                             ext_el.attrib.get("type", "start").lower().strip()
@@ -1390,6 +1741,8 @@ def parse_musicxml(xml_str: str) -> CERScore:
                         )
 
                 elif tag == "harmony":
+                    if _is_print_object_no(child):
+                        continue
                     h_staff = _validate_staff_number(
                         _parse_int(_child_text(child, "staff", "1"), 1), "harmony staff"
                     )
@@ -1409,8 +1762,80 @@ def parse_musicxml(xml_str: str) -> CERScore:
                         "root-alter",
                         "root-alter",
                     )
-                    kind_txt = _nfc(_child_text(child, "kind", "major"))
-                    if root_str:
+                    kind_el = _find_child(child, "kind")
+                    kind_raw = (
+                        _nfc((kind_el.text or "").strip()).lower()
+                        if kind_el is not None and (kind_el.text or "").strip()
+                        else "major"
+                    )
+                    kind_text_attr = (
+                        _nfc(" ".join(kind_el.attrib.get("text", "").split()))
+                        if kind_el is not None
+                        else ""
+                    )
+                    degrees: list[tuple[str, int, int | float]] = []
+                    for deg_el in _iter_children(child, "degree"):
+                        d_type = _nfc(_child_text(deg_el, "degree-type")).lower()
+                        if d_type not in ("add", "alter", "subtract"):
+                            continue
+                        d_val_txt = _nfc(_child_text(deg_el, "degree-value"))
+                        if not d_val_txt:
+                            continue
+                        d_val = _parse_int(d_val_txt, 0)
+                        if d_val <= 0:
+                            continue
+                        d_alt_txt = _nfc(_child_text(deg_el, "degree-alter", "0"))
+                        d_alt_frac = _parse_fraction(d_alt_txt) if d_alt_txt else _FRAC_ZERO
+                        d_alt: int | float = (
+                            int(d_alt_frac)
+                            if d_alt_frac.denominator == 1
+                            else float(d_alt_frac)
+                        )
+                        degrees.append((d_type, d_val, d_alt))
+
+                    if kind_text_attr.lower() in ("n.c.", "n.c", "nc", "no chord") or (
+                        kind_raw == "none" and not degrees and not kind_text_attr
+                    ):
+                        directions.append(
+                            CERDirection("harmony", "N.C.", h_staff, h_onset)
+                        )
+                    elif root_str:
+                        kind_norm = kind_raw
+                        if kind_norm in ("other", "none") and not degrees and kind_text_attr:
+                            kind_norm = kind_text_attr.lower()
+                        if kind_norm == "dominant-seventh":
+                            kind_norm = "dominant"
+                        elif kind_norm == "sus4":
+                            kind_norm = "suspended-fourth"
+                        deg_set = set(degrees)
+                        if kind_norm == "minor-seventh" and ("alter", 5, -1) in deg_set:
+                            kind_norm = "half-diminished"
+                            deg_set.discard(("alter", 5, -1))
+                        if kind_norm == "major" and ("add", 6, 0) in deg_set:
+                            kind_norm = "major-sixth"
+                            deg_set.discard(("add", 6, 0))
+                        if kind_norm == "minor" and ("add", 6, 0) in deg_set:
+                            kind_norm = "minor-sixth"
+                            deg_set.discard(("add", 6, 0))
+                        if kind_norm == "major" and ("add", 7, 0) in deg_set:
+                            kind_norm = "major-seventh"
+                            deg_set.discard(("add", 7, 0))
+                        if kind_norm == "diminished" and ("add", 7, -1) in deg_set:
+                            kind_norm = "diminished-seventh"
+                            deg_set.discard(("add", 7, -1))
+                        if kind_norm == "dominant" and ("add", 9, 0) in deg_set:
+                            kind_norm = "dominant-ninth"
+                            deg_set.discard(("add", 9, 0))
+
+                        deg_strs: list[str] = []
+                        for d_type, d_val, d_alt in sorted(deg_set):
+                            if d_alt == 0:
+                                deg_strs.append(f"{d_type}({d_val})")
+                            else:
+                                deg_strs.append(f"{d_type}({d_val},{d_alt})")
+                        kind_full = (
+                            f"{kind_norm}+{'+'.join(deg_strs)}" if deg_strs else kind_norm
+                        )
                         bass_str = _parse_harmony_pitch_part(
                             _find_child(child, "bass"),
                             "bass-step",
@@ -1418,9 +1843,9 @@ def parse_musicxml(xml_str: str) -> CERScore:
                             "bass-alter",
                         )
                         h_val = (
-                            f"{root_str}:{kind_txt}/{bass_str}"
+                            f"{root_str}:{kind_full}/{bass_str}"
                             if bass_str
-                            else f"{root_str}:{kind_txt}"
+                            else f"{root_str}:{kind_full}"
                         )
                         directions.append(
                             CERDirection("harmony", h_val, h_staff, h_onset)
@@ -1696,7 +2121,33 @@ def parse_musicxml(xml_str: str) -> CERScore:
                         if lyric_els:
                             lyrics_list: list[str] = []
                             for lyr_el in lyric_els:
-                                syl = _nfc(_child_text(lyr_el, "text"))
+                                if _is_print_object_no(lyr_el):
+                                    continue
+                                text_parts: list[str] = []
+                                syllabic_vals: set[str] = set()
+                                for lsub in lyr_el:
+                                    ltag = _local_tag(lsub.tag)
+                                    if ltag == "text":
+                                        if lsub.text:
+                                            text_parts.append(lsub.text)
+                                    elif ltag == "elision":
+                                        el_txt = (lsub.text or "").replace("\u203f", " ").replace("_", " ")
+                                        text_parts.append(f" {el_txt} ")
+                                    elif ltag == "syllabic":
+                                        sv = (lsub.text or "").strip().lower()
+                                        if sv:
+                                            syllabic_vals.add(sv)
+                                raw_syl = "".join(text_parts)
+                                syl = _clean_music_text(raw_syl)
+                                if syl:
+                                    if syllabic_vals & {"begin", "middle", "end"}:
+                                        if "begin" in syllabic_vals or "middle" in syllabic_vals:
+                                            syl = syl.rstrip("-")
+                                        if "end" in syllabic_vals or "middle" in syllabic_vals:
+                                            syl = syl.lstrip("-")
+                                    else:
+                                        syl = syl.strip("-")
+                                    syl = syl.strip()
                                 if syl:
                                     lyrics_list.append(syl)
                             lyrics_t = tuple(lyrics_list)
@@ -1852,6 +2303,7 @@ def parse_musicxml(xml_str: str) -> CERScore:
         num_staves=max(1, len(parts)),
         system_breaks=tuple(sorted(set(system_breaks))),
         part_info=part_info_map,
+        page_metadata=page_metadata,
     )
 
 
@@ -2804,6 +3256,7 @@ def _prune_empty_gt_parts(gt: CERScore) -> CERScore:
         num_staves=max(1, len(kept_parts)),
         system_breaks=tuple(sorted(set(new_breaks))),
         part_info={pid: gt.part_info[pid] for pid in kept_parts if pid in gt.part_info},
+        page_metadata=gt.page_metadata,
     )
 
 
@@ -2922,6 +3375,141 @@ def _align_parts_and_measures(
     return alignment, part_match_map
 
 
+def _soft_match_text_lists(
+    pred_items: Sequence[tuple[int, Fraction, str]],
+    gt_items: Sequence[tuple[int, Fraction, str]],
+    *,
+    require_same_staff: bool,
+    shifted_onset_factor: float,
+) -> float:
+    """Max-weight bipartite soft matching for textual items within an aligned measure."""
+    if not pred_items or not gt_items:
+        return 0.0
+    n_p = len(pred_items)
+    n_g = len(gt_items)
+    if max(n_p, n_g) > 64:
+        edges: list[tuple[float, int, int]] = []
+        for i, (ps, po, pt) in enumerate(pred_items):
+            for j, (gs, go, gt) in enumerate(gt_items):
+                if require_same_staff and ps != gs:
+                    continue
+                sim = _char_sim(pt, gt)
+                if sim < 0.50:
+                    continue
+                onset_factor = 1.0 if po == go else shifted_onset_factor
+                w = onset_factor * sim
+                if w > 0.0:
+                    edges.append((w, i, j))
+        if not edges:
+            return 0.0
+        edges.sort(key=lambda e: (-e[0], e[1], e[2]))
+        used_p = [False] * n_p
+        used_g = [False] * n_g
+        soft_tp = 0.0
+        matched = 0
+        limit = min(n_p, n_g)
+        for w, i, j in edges:
+            if not used_p[i] and not used_g[j]:
+                used_p[i] = True
+                used_g[j] = True
+                soft_tp += w
+                matched += 1
+                if matched >= limit:
+                    break
+        return soft_tp
+    scale = 1_000_000
+    float_w: list[list[float]] = [[0.0] * n_g for _ in range(n_p)]
+    int_w: list[list[int]] = [[0] * n_g for _ in range(n_p)]
+    has_any = False
+    for i, (ps, po, pt) in enumerate(pred_items):
+        for j, (gs, go, gt) in enumerate(gt_items):
+            if require_same_staff and ps != gs:
+                continue
+            sim = _char_sim(pt, gt)
+            if sim < 0.50:
+                continue
+            onset_factor = 1.0 if po == go else shifted_onset_factor
+            w = onset_factor * sim
+            if w > 0.0:
+                float_w[i][j] = w
+                int_w[i][j] = int(round(w * scale))
+                has_any = True
+    if not has_any:
+        return 0.0
+    assign = _hungarian_max_weight(int_w)
+    soft_tp = 0.0
+    for i, j in enumerate(assign):
+        if j >= 0 and float_w[i][j] > 0.0:
+            soft_tp += float_w[i][j]
+    return soft_tp
+
+
+def _soft_match_meta_lists(
+    pred_norms: Sequence[str],
+    gt_norms: Sequence[str],
+) -> float:
+    """Max-weight bipartite soft-CER matching (char_sim >= 0.50) for page/header metadata."""
+    if not pred_norms or not gt_norms:
+        return 0.0
+    return _soft_match_text_lists(
+        [(1, _FRAC_ZERO, s) for s in pred_norms],
+        [(1, _FRAC_ZERO, s) for s in gt_norms],
+        require_same_staff=False,
+        shifted_onset_factor=1.0,
+    )
+
+
+def _collect_score_metadata_buckets(
+    score: CERScore,
+) -> tuple[list[str], list[str], list[str], list[str]]:
+    """Extract normalized (titles, authors, copyrights, part_names) for fair grading."""
+    def _clean_bucket(kind: str, raw_items: Sequence[str]) -> list[str]:
+        out: list[str] = []
+        seen: set[str] = set()
+        for item in raw_items:
+            norm = _norm_text_for_cer(item, is_words=False)
+            if _is_boilerplate_metadata(kind, norm) or norm in seen:
+                continue
+            seen.add(norm)
+            out.append(norm)
+        return out
+
+    titles = _clean_bucket("title", score.page_metadata.titles)
+    authors = _clean_bucket("author", score.page_metadata.authors)
+    copyrights = _clean_bucket("copyright", score.page_metadata.copyrights)
+
+    part_names: list[str] = []
+    seen_base_parts: set[str] = set()
+    for pid in score.parts:
+        bp = _base_part_id(pid)
+        if bp in seen_base_parts:
+            continue
+        p_inf = score.part_info.get(pid)
+        if p_inf is None:
+            continue
+        seen_base_parts.add(bp)
+        pn = _norm_label(p_inf.part_name)
+        if pn:
+            part_names.append(pn)
+
+    return titles, authors, copyrights, part_names
+
+
+def _group_figured_bass_by_onset(
+    fb_list: Sequence[CERFiguredBass],
+) -> dict[Hashable, int]:
+    """Group figured-bass events by (staff, onset) and sort figures for order/split parity."""
+    grouped: dict[tuple[int, int, int], list[str]] = defaultdict(list)
+    for fb in fb_list:
+        key = (fb.staff, fb.onset.numerator, fb.onset.denominator)
+        grouped[key].extend(fb.figures)
+    out: dict[Hashable, int] = {}
+    for (st, on_n, on_d), figs in grouped.items():
+        fk = (st, on_n, on_d, tuple(sorted(figs)))
+        out[fk] = out.get(fk, 0) + 1
+    return out
+
+
 def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     """Run full 2-stage hierarchical alignment and compute all 4 OMR-NS axes."""
     gt_eff = _prune_empty_gt_parts(gt)
@@ -2962,12 +3550,21 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     c_g_harm_bag: dict[str, int] = {}
 
     # Expressive layer counters: (matched, n_pred, n_gt)
-    expr_counts: dict[str, list[int]] = {
+    expr_counts: dict[str, list[Any]] = {
         "ctx": [0, 0, 0],
         "art": [0, 0, 0],
         "dyn": [0, 0, 0],
         "tie_slur": [0, 0, 0],
-        "text": [0, 0, 0],
+        "text": [0.0, 0, 0],
+    }
+
+    # Per-subtype textual counters: (soft_matched, n_pred, n_gt)
+    text_sub_counts: dict[str, list[Any]] = {
+        "lyric": [0.0, 0, 0],
+        "words": [0.0, 0, 0],
+        "tempo": [0.0, 0, 0],
+        "rehearsal": [0.0, 0, 0],
+        "harmony": [0.0, 0, 0],
     }
 
     # NorthStar v0.3 extended sub-metric counters: (matched, n_pred, n_gt)
@@ -3006,7 +3603,12 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             v_m, t_m = _measure_bsvr_counts(mp, None)
             bsvr_valid += v_m
             bsvr_total += t_m
-            extra_edit = 5.0 + 2.5 * len(mp.notes) + 1.0 * len(mp.rests)
+            extra_edit = (
+                5.0
+                + 2.5 * len(mp.notes)
+                + 1.0 * len(mp.rests)
+                + 0.5 * (len(mp.directions) + sum(len(n.lyrics) for n in mp.notes))
+            )
             total_wfpp += extra_edit
             err_halluc += 1.0 + len(mp.notes) + len(mp.rests)
             expr_counts["ctx"][1] += len(mp.context_changes)
@@ -3017,14 +3619,17 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             expr_counts["tie_slur"][1] += sum(
                 (1 if n.tie_start else 0) + n.slur_starts for n in mp.notes
             )
-            expr_counts["text"][1] += sum(len(n.lyrics) for n in mp.notes) + sum(
-                1 for d in mp.directions if d.kind in ("harmony", "tempo", "rehearsal", "words")
-            )
+            n_p_lyr_extra = sum(len(n.lyrics) for n in mp.notes)
+            text_sub_counts["lyric"][1] += n_p_lyr_extra
+            expr_counts["text"][1] += n_p_lyr_extra
             for d in mp.directions:
+                if d.kind in ("harmony", "tempo", "rehearsal", "words"):
+                    text_sub_counts[d.kind][1] += 1
+                    expr_counts["text"][1] += 1
                 if d.kind == "harmony":
                     harm_pred_count += 1
                     c_p_harm_bag[d.value] = c_p_harm_bag.get(d.value, 0) + 1
-            v03_counts["fb"][1] += len(mp.figured_bass)
+            v03_counts["fb"][1] += sum(_group_figured_bass_by_onset(mp.figured_bass).values())
             v03_counts["pedal"][1] += len(mp.pedals)
             v03_counts["mrep"][1] += len(mp.measure_repeats)
             v03_counts["slash"][1] += len(mp.slashes)
@@ -3053,14 +3658,17 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             expr_counts["tie_slur"][2] += sum(
                 (1 if n.tie_start else 0) + n.slur_starts for n in mg.notes
             )
-            expr_counts["text"][2] += sum(len(n.lyrics) for n in mg.notes) + sum(
-                1 for d in mg.directions if d.kind in ("harmony", "tempo", "rehearsal", "words")
-            )
+            n_g_lyr_miss = sum(len(n.lyrics) for n in mg.notes)
+            text_sub_counts["lyric"][2] += n_g_lyr_miss
+            expr_counts["text"][2] += n_g_lyr_miss
             for d in mg.directions:
+                if d.kind in ("harmony", "tempo", "rehearsal", "words"):
+                    text_sub_counts[d.kind][2] += 1
+                    expr_counts["text"][2] += 1
                 if d.kind == "harmony":
                     harm_gt_count += 1
                     c_g_harm_bag[d.value] = c_g_harm_bag.get(d.value, 0) + 1
-            v03_counts["fb"][2] += len(mg.figured_bass)
+            v03_counts["fb"][2] += sum(_group_figured_bass_by_onset(mg.figured_bass).values())
             v03_counts["pedal"][2] += len(mg.pedals)
             v03_counts["mrep"][2] += len(mg.measure_repeats)
             v03_counts["slash"][2] += len(mg.slashes)
@@ -3353,89 +3961,124 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         expr_counts["tie_slur"][1] += n_p_ts
         expr_counts["tie_slur"][2] += n_g_ts
 
-        # 5. Textual & symbolic layers (lyrics, harmony, tempo, rehearsal, words)
-        c_p_txt: dict[Hashable, int] = {}
-        n_p_txt = 0
-        for n in mp_notes:
-            if n.lyrics:
-                on_n = n.onset.numerator
-                on_d = n.onset.denominator
-                for syl in n.lyrics:
-                    lk = ("lyr", n.staff, on_n, on_d, syl)
-                    c_p_txt[lk] = c_p_txt.get(lk, 0) + 1
-                    n_p_txt += 1
+        # 5. Textual & symbolic layers (lyrics, words, rehearsal: fair soft-CER;
+        #    tempo: measure-level normalized string equality; harmony: strict identity)
+        p_lyr: list[tuple[int, Fraction, str]] = [
+            (n.staff, n.onset, _norm_text_for_cer(syl, is_words=False))
+            for n in mp_notes
+            for syl in n.lyrics
+        ]
+        g_lyr: list[tuple[int, Fraction, str]] = [
+            (n.staff, n.onset, _norm_text_for_cer(syl, is_words=False))
+            for n in mg_notes
+            for syl in n.lyrics
+        ]
+        p_wrd: list[tuple[int, Fraction, str]] = []
+        p_reh: list[tuple[int, Fraction, str]] = []
+        c_p_tmp: dict[Hashable, int] = {}
+        n_p_tmp = 0
         c_p_harm_exact: dict[Hashable, int] = {}
         c_p_harm_bar: dict[Hashable, int] = {}
         n_p_harm_m = 0
         for d in mp.directions:
-            if d.kind == "tempo":
-                lk = (d.kind, d.staff, d.value)
-                c_p_txt[lk] = c_p_txt.get(lk, 0) + 1
-                n_p_txt += 1
-            elif d.kind in ("harmony", "rehearsal", "words"):
-                lk = (d.kind, d.staff, d.onset.numerator, d.onset.denominator, d.value)
-                c_p_txt[lk] = c_p_txt.get(lk, 0) + 1
-                n_p_txt += 1
-                if d.kind == "harmony":
-                    hek = (d.staff, d.onset.numerator, d.onset.denominator, d.value)
-                    c_p_harm_exact[hek] = c_p_harm_exact.get(hek, 0) + 1
-                    hbk = (d.staff, d.value)
-                    c_p_harm_bar[hbk] = c_p_harm_bar.get(hbk, 0) + 1
-                    c_p_harm_bag[d.value] = c_p_harm_bag.get(d.value, 0) + 1
-                    n_p_harm_m += 1
-        c_g_txt: dict[Hashable, int] = {}
-        n_g_txt = 0
-        for n in mg_notes:
-            if n.lyrics:
-                on_n = n.onset.numerator
-                on_d = n.onset.denominator
-                for syl in n.lyrics:
-                    lk = ("lyr", n.staff, on_n, on_d, syl)
-                    c_g_txt[lk] = c_g_txt.get(lk, 0) + 1
-                    n_g_txt += 1
+            if d.kind == "words":
+                p_wrd.append((d.staff, d.onset, _norm_text_for_cer(d.value, is_words=True)))
+            elif d.kind == "rehearsal":
+                p_reh.append((d.staff, d.onset, _norm_text_for_cer(d.value, is_words=False)))
+            elif d.kind == "tempo":
+                tk = (d.staff, _norm_text_for_cer(d.value, is_words=False))
+                c_p_tmp[tk] = c_p_tmp.get(tk, 0) + 1
+                n_p_tmp += 1
+            elif d.kind == "harmony":
+                hek = (d.staff, d.onset.numerator, d.onset.denominator, d.value)
+                c_p_harm_exact[hek] = c_p_harm_exact.get(hek, 0) + 1
+                hbk = (d.staff, d.value)
+                c_p_harm_bar[hbk] = c_p_harm_bar.get(hbk, 0) + 1
+                c_p_harm_bag[d.value] = c_p_harm_bag.get(d.value, 0) + 1
+                n_p_harm_m += 1
+
+        g_wrd: list[tuple[int, Fraction, str]] = []
+        g_reh: list[tuple[int, Fraction, str]] = []
+        c_g_tmp: dict[Hashable, int] = {}
+        n_g_tmp = 0
         c_g_harm_exact: dict[Hashable, int] = {}
         c_g_harm_bar: dict[Hashable, int] = {}
         n_g_harm_m = 0
         for d in mg.directions:
-            if d.kind == "tempo":
-                lk = (d.kind, d.staff, d.value)
-                c_g_txt[lk] = c_g_txt.get(lk, 0) + 1
-                n_g_txt += 1
-            elif d.kind in ("harmony", "rehearsal", "words"):
-                lk = (d.kind, d.staff, d.onset.numerator, d.onset.denominator, d.value)
-                c_g_txt[lk] = c_g_txt.get(lk, 0) + 1
-                n_g_txt += 1
-                if d.kind == "harmony":
-                    hek = (d.staff, d.onset.numerator, d.onset.denominator, d.value)
-                    c_g_harm_exact[hek] = c_g_harm_exact.get(hek, 0) + 1
-                    hbk = (d.staff, d.value)
-                    c_g_harm_bar[hbk] = c_g_harm_bar.get(hbk, 0) + 1
-                    c_g_harm_bag[d.value] = c_g_harm_bag.get(d.value, 0) + 1
-                    n_g_harm_m += 1
+            if d.kind == "words":
+                g_wrd.append((d.staff, d.onset, _norm_text_for_cer(d.value, is_words=True)))
+            elif d.kind == "rehearsal":
+                g_reh.append((d.staff, d.onset, _norm_text_for_cer(d.value, is_words=False)))
+            elif d.kind == "tempo":
+                tk = (d.staff, _norm_text_for_cer(d.value, is_words=False))
+                c_g_tmp[tk] = c_g_tmp.get(tk, 0) + 1
+                n_g_tmp += 1
+            elif d.kind == "harmony":
+                hek = (d.staff, d.onset.numerator, d.onset.denominator, d.value)
+                c_g_harm_exact[hek] = c_g_harm_exact.get(hek, 0) + 1
+                hbk = (d.staff, d.value)
+                c_g_harm_bar[hbk] = c_g_harm_bar.get(hbk, 0) + 1
+                c_g_harm_bag[d.value] = c_g_harm_bag.get(d.value, 0) + 1
+                n_g_harm_m += 1
+
+        m_lyr = _soft_match_text_lists(
+            p_lyr, g_lyr, require_same_staff=True, shifted_onset_factor=0.5
+        )
+        m_wrd = _soft_match_text_lists(
+            p_wrd, g_wrd, require_same_staff=False, shifted_onset_factor=0.7
+        )
+        m_reh = _soft_match_text_lists(
+            p_reh, g_reh, require_same_staff=False, shifted_onset_factor=0.7
+        )
+        m_tmp = (
+            float(_multiset_intersection_size(c_p_tmp, c_g_tmp))
+            if (n_p_tmp and n_g_tmp)
+            else 0.0
+        )
+        m_hrm_int = (
+            _multiset_intersection_size(c_p_harm_exact, c_g_harm_exact)
+            if (n_p_harm_m and n_g_harm_m)
+            else 0
+        )
+        m_hrm = float(m_hrm_int)
+
         if n_p_harm_m and n_g_harm_m:
-            harm_exact_matched += _multiset_intersection_size(c_p_harm_exact, c_g_harm_exact)
+            harm_exact_matched += m_hrm_int
             harm_bar_matched += _multiset_intersection_size(c_p_harm_bar, c_g_harm_bar)
         harm_pred_count += n_p_harm_m
         harm_gt_count += n_g_harm_m
-        if n_p_txt and n_g_txt:
-            expr_counts["text"][0] += _multiset_intersection_size(c_p_txt, c_g_txt)
+
+        text_sub_counts["lyric"][0] += m_lyr
+        text_sub_counts["lyric"][1] += len(p_lyr)
+        text_sub_counts["lyric"][2] += len(g_lyr)
+        text_sub_counts["words"][0] += m_wrd
+        text_sub_counts["words"][1] += len(p_wrd)
+        text_sub_counts["words"][2] += len(g_wrd)
+        text_sub_counts["rehearsal"][0] += m_reh
+        text_sub_counts["rehearsal"][1] += len(p_reh)
+        text_sub_counts["rehearsal"][2] += len(g_reh)
+        text_sub_counts["tempo"][0] += m_tmp
+        text_sub_counts["tempo"][1] += n_p_tmp
+        text_sub_counts["tempo"][2] += n_g_tmp
+        text_sub_counts["harmony"][0] += m_hrm
+        text_sub_counts["harmony"][1] += n_p_harm_m
+        text_sub_counts["harmony"][2] += n_g_harm_m
+
+        m_txt_soft = m_lyr + m_wrd + m_reh + m_tmp + m_hrm
+        n_p_txt = len(p_lyr) + len(p_wrd) + len(p_reh) + n_p_tmp + n_p_harm_m
+        n_g_txt = len(g_lyr) + len(g_wrd) + len(g_reh) + n_g_tmp + n_g_harm_m
+        expr_counts["text"][0] += m_txt_soft
         expr_counts["text"][1] += n_p_txt
         expr_counts["text"][2] += n_g_txt
 
         # NorthStar v0.3 extended sub-metrics (additive; v0.2 headline metrics untouched)
         if mp.figured_bass or mg.figured_bass:
-            if mp.figured_bass and mg.figured_bass:
-                c_p_fb: dict[Hashable, int] = {}
-                for fb in mp.figured_bass:
-                    fk = (fb.staff, fb.onset.numerator, fb.onset.denominator, fb.figures)
-                    c_p_fb[fk] = c_p_fb.get(fk, 0) + 1
-                c_g_fb: dict[Hashable, int] = {}
-                for fb in mg.figured_bass:
-                    fk = (fb.staff, fb.onset.numerator, fb.onset.denominator, fb.figures)
-                    c_g_fb[fk] = c_g_fb.get(fk, 0) + 1
+            c_p_fb = _group_figured_bass_by_onset(mp.figured_bass) if mp.figured_bass else {}
+            c_g_fb = _group_figured_bass_by_onset(mg.figured_bass) if mg.figured_bass else {}
+            if c_p_fb and c_g_fb:
                 v03_counts["fb"][0] += _multiset_intersection_size(c_p_fb, c_g_fb)
-            v03_counts["fb"][1] += len(mp.figured_bass)
-            v03_counts["fb"][2] += len(mg.figured_bass)
+            v03_counts["fb"][1] += sum(c_p_fb.values())
+            v03_counts["fb"][2] += sum(c_g_fb.values())
 
         if mp.pedals or mg.pedals:
             if mp.pedals and mg.pedals:
@@ -3550,10 +4193,12 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         ins_del_notes = (len(mp_notes) - m_t1a) + (len(mg_notes) - m_t1a)
         ins_del_rests = (len(mp_rests) - m_rest) + (len(mg_rests) - m_rest)
         bar_edits = 0.0 if bar_ok else 5.0
+        text_err_raw = max(0.0, (n_p_txt - m_txt_soft) + (n_g_txt - m_txt_soft))
         expr_err = (
             (n_p_art + n_g_art - 2 * m_art)
             + (n_p_dyn + n_g_dyn - 2 * m_dyn)
             + (n_p_ts + n_g_ts - 2 * m_ts)
+            + text_err_raw
         )
         raw_edit_cost = (
             1.0 * respell_edits
@@ -3561,7 +4206,7 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             + 2.5 * max(0, ins_del_notes)
             + 2.5 * max(0, ins_del_rests)
             + bar_edits
-            + 0.5 * max(0, expr_err)
+            + 0.5 * max(0.0, expr_err)
         )
         total_wfpp += compute_effective_measure_cost(raw_edit_cost, m_tc)
 
@@ -3614,33 +4259,92 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     f1_slash = _f1_from_counts(*v03_counts["slash"])
     f1_transpose = _f1_from_counts(*v03_counts["tr"])
 
-    # Part-name and instrument-name fidelity over aligned canonical parts
-    pn_matched = 0
-    pn_pred = 0
-    pn_gt = 0
+    # Part-name, instrument-name, and page/header metadata fidelity
+    # (part names deduplicated by _base_part_id to avoid multi-staff grand-staff double counting;
+    # titles, authors, copyrights, and part names graded fairly via soft-CER >= 0.50)
+    p_titles, p_authors, p_rights, p_part_names = _collect_score_metadata_buckets(pred_eff)
+    g_titles, g_authors, g_rights, g_part_names = _collect_score_metadata_buckets(gt_eff)
+
+    m_title = _soft_match_meta_lists(p_titles, g_titles)
+    m_author = _soft_match_meta_lists(p_authors, g_authors)
+    m_copyright = _soft_match_meta_lists(p_rights, g_rights)
+    m_pn = _soft_match_meta_lists(p_part_names, g_part_names)
+
+    n_p_title, n_g_title = len(p_titles), len(g_titles)
+    n_p_author, n_g_author = len(p_authors), len(g_authors)
+    n_p_copyright, n_g_copyright = len(p_rights), len(g_rights)
+    n_p_pn, n_g_pn = len(p_part_names), len(g_part_names)
+
+    meta_title_f1: float | None = (
+        _f1_from_counts(m_title, n_p_title, n_g_title)
+        if (n_p_title > 0 or n_g_title > 0)
+        else None
+    )
+    meta_author_f1: float | None = (
+        _f1_from_counts(m_author, n_p_author, n_g_author)
+        if (n_p_author > 0 or n_g_author > 0)
+        else None
+    )
+    meta_copyright_f1: float | None = (
+        _f1_from_counts(m_copyright, n_p_copyright, n_g_copyright)
+        if (n_p_copyright > 0 or n_g_copyright > 0)
+        else None
+    )
+    part_name_f1: float | None = (
+        _f1_from_counts(m_pn, n_p_pn, n_g_pn)
+        if (n_p_pn > 0 or n_g_pn > 0)
+        else None
+    )
+    f1_part_name = part_name_f1 if part_name_f1 is not None else 1.0
+
+    m_meta_soft = m_title + m_author + m_copyright + m_pn
+    n_p_meta = n_p_title + n_p_author + n_p_copyright + n_p_pn
+    n_g_meta = n_g_title + n_g_author + n_g_copyright + n_g_pn
+    meta_f1: float | None = (
+        _f1_from_counts(m_meta_soft, n_p_meta, n_g_meta)
+        if (n_p_meta > 0 or n_g_meta > 0)
+        else None
+    )
+
+    # Fold visible page/header metadata (titles, authors, copyrights, part_names) into s_expr_text,
+    # TranscribeCost, and wFPP fairly alongside inline score text.
+    expr_counts["text"][0] += m_meta_soft
+    expr_counts["text"][1] += n_p_meta
+    expr_counts["text"][2] += n_g_meta
+    total_transcribe += 0.5 * n_g_meta
+    total_wfpp += 0.5 * max(0.0, (n_p_meta - m_meta_soft) + (n_g_meta - m_meta_soft))
+
     in_matched = 0
     in_pred = 0
     in_gt = 0
+    pred_base_info: dict[str, CERPartInfo] = {}
     for p_pid in pred_eff.parts:
-        p_inf = pred_eff.part_info.get(p_pid)
-        if p_inf is not None:
-            if _norm_label(p_inf.part_name):
-                pn_pred += 1
-            in_pred += sum(1 for x in p_inf.instrument_names if _norm_label(x))
+        bp = _base_part_id(p_pid)
+        if bp not in pred_base_info:
+            p_inf = pred_eff.part_info.get(p_pid)
+            if p_inf is not None:
+                pred_base_info[bp] = p_inf
+                in_pred += sum(1 for x in p_inf.instrument_names if _norm_label(x))
+    gt_base_info: dict[str, CERPartInfo] = {}
     for g_pid in gt_eff.parts:
-        g_inf = gt_eff.part_info.get(g_pid)
-        if g_inf is not None:
-            if _norm_label(g_inf.part_name):
-                pn_gt += 1
-            in_gt += sum(1 for x in g_inf.instrument_names if _norm_label(x))
+        bg = _base_part_id(g_pid)
+        if bg not in gt_base_info:
+            g_inf = gt_eff.part_info.get(g_pid)
+            if g_inf is not None:
+                gt_base_info[bg] = g_inf
+                in_gt += sum(1 for x in g_inf.instrument_names if _norm_label(x))
+    matched_base_p: set[str] = set()
+    matched_base_g: set[str] = set()
     for p_pid, g_pid in part_match_map.items():
+        bp = _base_part_id(p_pid)
+        bg = _base_part_id(g_pid)
+        if bp in matched_base_p or bg in matched_base_g:
+            continue
         p_inf = pred_eff.part_info.get(p_pid)
         g_inf = gt_eff.part_info.get(g_pid)
         if p_inf is not None and g_inf is not None:
-            p_n = _norm_label(p_inf.part_name)
-            g_n = _norm_label(g_inf.part_name)
-            if p_n and g_n and p_n == g_n:
-                pn_matched += 1
+            matched_base_p.add(bp)
+            matched_base_g.add(bg)
             c_pi: Counter[Hashable] = Counter(
                 _norm_label(x) for x in p_inf.instrument_names if _norm_label(x)
             )
@@ -3648,7 +4352,6 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
                 _norm_label(x) for x in g_inf.instrument_names if _norm_label(x)
             )
             in_matched += _multiset_intersection_size(c_pi, c_gi)
-    f1_part_name = _f1_from_counts(pn_matched, pn_pred, pn_gt)
     f1_instrument_name = _f1_from_counts(in_matched, in_pred, in_gt)
     bsvr = (bsvr_valid / bsvr_total) if bsvr_total > 0 else 1.0
     a_state = (ctx_matched / ctx_total) if ctx_total > 0 else (1.0 if n_gt == 0 and n_pred == 0 else 0.0)
@@ -3657,25 +4360,24 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     struct_w = 0.25 + 0.20 + 0.15 + 0.20
     s_struct = (0.25 * mer + 0.20 * f1_bar + 0.15 * bsvr + 0.20 * a_state) / struct_w
 
-    # S_expr: macro-average F1 over active expressive layers, plus music-vs-text split
+    # S_expr: sqrt(n)-weighted average F1 over active expressive layers, plus music-vs-text split
     layer_f1s: dict[str, float] = {}
+    layer_weights: dict[str, float] = {}
     for layer_name, (matched_e, np_e, ng_e) in expr_counts.items():
         if np_e > 0 or ng_e > 0:
             layer_f1s[layer_name] = _f1_from_counts(matched_e, np_e, ng_e)
-    active_expr_f1s = list(layer_f1s.values())
-    s_expr = (
-        sum(active_expr_f1s) / len(active_expr_f1s)
-        if active_expr_f1s
-        else 1.0
-    )
-    music_expr_f1s = [
-        layer_f1s[k] for k in ("tie_slur", "ctx", "dyn", "art") if k in layer_f1s
-    ]
-    s_expr_music = (
-        sum(music_expr_f1s) / len(music_expr_f1s)
-        if music_expr_f1s
-        else 1.0
-    )
+            layer_weights[layer_name] = math.sqrt(max(1, int(np_e) + int(ng_e)))
+    if layer_f1s:
+        total_ew = sum(layer_weights[k] for k in layer_f1s)
+        s_expr = sum(layer_weights[k] * layer_f1s[k] for k in layer_f1s) / total_ew
+    else:
+        s_expr = 1.0
+    music_keys = [k for k in ("tie_slur", "ctx", "dyn", "art") if k in layer_f1s]
+    if music_keys:
+        total_mw = sum(layer_weights[k] for k in music_keys)
+        s_expr_music = sum(layer_weights[k] * layer_f1s[k] for k in music_keys) / total_mw
+    else:
+        s_expr_music = 1.0
     s_expr_text = layer_f1s.get("text", 1.0)
 
     # S_play: unrolled sounding MIDI-event F1 (resolving ties).
@@ -3790,6 +4492,34 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     else:
         error_buckets = {k: 0.0 for k in ERROR_BUCKET_KEYS}
 
+    text_lyric_f1: float | None = (
+        _f1_from_counts(*text_sub_counts["lyric"])
+        if (text_sub_counts["lyric"][1] > 0 or text_sub_counts["lyric"][2] > 0)
+        else None
+    )
+    text_words_f1: float | None = (
+        _f1_from_counts(*text_sub_counts["words"])
+        if (text_sub_counts["words"][1] > 0 or text_sub_counts["words"][2] > 0)
+        else None
+    )
+    text_tempo_f1: float | None = (
+        _f1_from_counts(*text_sub_counts["tempo"])
+        if (text_sub_counts["tempo"][1] > 0 or text_sub_counts["tempo"][2] > 0)
+        else None
+    )
+    text_rehearsal_f1: float | None = (
+        _f1_from_counts(*text_sub_counts["rehearsal"])
+        if (text_sub_counts["rehearsal"][1] > 0 or text_sub_counts["rehearsal"][2] > 0)
+        else None
+    )
+    figured_bass_f1: float | None = (
+        f1_figured_bass if (v03_counts["fb"][1] > 0 or v03_counts["fb"][2] > 0) else None
+    )
+    pedal_f1: float | None = (
+        f1_pedal if (v03_counts["pedal"][1] > 0 or v03_counts["pedal"][2] > 0) else None
+    )
+    volta_f1: float | None = f1_volta if (volta_pred > 0 or volta_gt > 0) else None
+
     return CERAlignmentResult(
         f1_t1a=f1_t1a,
         f1_t1b=f1_t1b,
@@ -3831,7 +4561,25 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         harm_bar_f1=harm_bar_f1,
         harm_bag_f1=harm_bag_f1,
         n_gt_harm=harm_gt_count,
+        text_lyric_f1=text_lyric_f1,
+        text_words_f1=text_words_f1,
+        text_tempo_f1=text_tempo_f1,
+        text_rehearsal_f1=text_rehearsal_f1,
+        figured_bass_f1=figured_bass_f1,
+        pedal_f1=pedal_f1,
+        volta_f1=volta_f1,
+        part_name_f1=part_name_f1,
+        meta_title_f1=meta_title_f1,
+        meta_author_f1=meta_author_f1,
+        meta_copyright_f1=meta_copyright_f1,
+        meta_f1=meta_f1,
     )
+
+
+def _filter_page_metrics_optional_kwargs(candidate: Mapping[str, Any]) -> dict[str, Any]:
+    """Forward optional telemetry fields only when present on PageMetrics."""
+    pm_fields = getattr(PageMetrics, "__dataclass_fields__", {})
+    return {k: v for k, v in candidate.items() if k in pm_fields}
 
 
 def score_musicxml_pair(
@@ -3859,19 +4607,24 @@ def score_musicxml_pair(
         pred_score = parse_musicxml(pred_xml)
     except (ET.ParseError, ValueError, TypeError, ArithmeticError):
         pruned_gt = _prune_empty_gt_parts(raw_gt)
-        gt_tc = sum(_measure_transcribe_cost(m) for m in pruned_gt.measures)
+        g_titles, g_authors, g_rights, g_part_names = _collect_score_metadata_buckets(pruned_gt)
+        gt_n_meta = len(g_titles) + len(g_authors) + len(g_rights) + len(g_part_names)
+        gt_tc = sum(_measure_transcribe_cost(m) for m in pruned_gt.measures) + 0.5 * gt_n_meta
         unparseable_buckets = {
             k: (100.0 if k == "hallucination_truncation_pct" else 0.0)
             for k in ERROR_BUCKET_KEYS
         }
-        gt_n_text = sum(
-            sum(len(n.lyrics) for n in m.notes)
-            + sum(
-                1
-                for d in m.directions
-                if d.kind in ("harmony", "tempo", "rehearsal", "words")
+        gt_n_text = (
+            sum(
+                sum(len(n.lyrics) for n in m.notes)
+                + sum(
+                    1
+                    for d in m.directions
+                    if d.kind in ("harmony", "tempo", "rehearsal", "words")
+                )
+                for m in pruned_gt.measures
             )
-            for m in pruned_gt.measures
+            + gt_n_meta
         )
         gt_has_tuplets = any(
             n.tuplet is not None for m in pruned_gt.measures for n in m.notes
@@ -3881,6 +4634,29 @@ def score_musicxml_pair(
             for m in pruned_gt.measures
             for d in m.directions
             if d.kind == "harmony"
+        )
+        gt_n_lyric = sum(len(n.lyrics) for m in pruned_gt.measures for n in m.notes)
+        gt_n_words = sum(1 for m in pruned_gt.measures for d in m.directions if d.kind == "words")
+        gt_n_tempo = sum(1 for m in pruned_gt.measures for d in m.directions if d.kind == "tempo")
+        gt_n_rehearsal = sum(1 for m in pruned_gt.measures for d in m.directions if d.kind == "rehearsal")
+        gt_has_fb = any(bool(m.figured_bass) for m in pruned_gt.measures)
+        gt_has_pedal = any(bool(m.pedals) for m in pruned_gt.measures)
+        gt_has_volta = any(m.volta is not None for m in pruned_gt.measures)
+        opt_unparseable = _filter_page_metrics_optional_kwargs(
+            {
+                "text_lyric_f1": 0.0 if gt_n_lyric > 0 else None,
+                "text_words_f1": 0.0 if gt_n_words > 0 else None,
+                "text_tempo_f1": 0.0 if gt_n_tempo > 0 else None,
+                "text_rehearsal_f1": 0.0 if gt_n_rehearsal > 0 else None,
+                "figured_bass_f1": 0.0 if gt_has_fb else None,
+                "pedal_f1": 0.0 if gt_has_pedal else None,
+                "volta_f1": 0.0 if gt_has_volta else None,
+                "part_name_f1": 0.0 if g_part_names else None,
+                "meta_title_f1": 0.0 if g_titles else None,
+                "meta_author_f1": 0.0 if g_authors else None,
+                "meta_copyright_f1": 0.0 if g_rights else None,
+                "meta_f1": 0.0 if gt_n_meta > 0 else None,
+            }
         )
         return PageMetrics(
             page_id=page_id,
@@ -3906,7 +4682,7 @@ def score_musicxml_pair(
             error_buckets=unparseable_buckets,
             latency_s=latency_s,
             s_expr_music=0.0,
-            s_expr_text=0.0,
+            s_expr_text=0.0 if gt_n_text > 0 else 1.0,
             n_gt_text=gt_n_text,
             source_type=source_type,
             visual_severity=visual_severity,
@@ -3918,9 +4694,26 @@ def score_musicxml_pair(
             harm_bar_f1=0.0 if gt_n_harm > 0 else None,
             harm_bag_f1=0.0 if gt_n_harm > 0 else None,
             n_gt_harm=gt_n_harm,
+            **opt_unparseable,
         )
 
     res = align_and_score_cer(pred_score, raw_gt)
+    opt_parsed = _filter_page_metrics_optional_kwargs(
+        {
+            "text_lyric_f1": getattr(res, "text_lyric_f1", None),
+            "text_words_f1": getattr(res, "text_words_f1", None),
+            "text_tempo_f1": getattr(res, "text_tempo_f1", None),
+            "text_rehearsal_f1": getattr(res, "text_rehearsal_f1", None),
+            "figured_bass_f1": getattr(res, "figured_bass_f1", None),
+            "pedal_f1": getattr(res, "pedal_f1", None),
+            "volta_f1": getattr(res, "volta_f1", None),
+            "part_name_f1": getattr(res, "part_name_f1", None),
+            "meta_title_f1": getattr(res, "meta_title_f1", None),
+            "meta_author_f1": getattr(res, "meta_author_f1", None),
+            "meta_copyright_f1": getattr(res, "meta_copyright_f1", None),
+            "meta_f1": getattr(res, "meta_f1", None),
+        }
+    )
     return PageMetrics(
         page_id=page_id,
         work_id=work_id,
@@ -3957,4 +4750,5 @@ def score_musicxml_pair(
         harm_bar_f1=res.harm_bar_f1,
         harm_bag_f1=res.harm_bag_f1,
         n_gt_harm=res.n_gt_harm,
+        **opt_parsed,
     )

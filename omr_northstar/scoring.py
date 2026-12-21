@@ -116,6 +116,18 @@ class PageMetrics:
     harm_bar_f1: float | None = None
     harm_bag_f1: float | None = None
     n_gt_harm: int | None = None
+    text_lyric_f1: float | None = None
+    text_words_f1: float | None = None
+    text_tempo_f1: float | None = None
+    text_rehearsal_f1: float | None = None
+    figured_bass_f1: float | None = None
+    pedal_f1: float | None = None
+    volta_f1: float | None = None
+    part_name_f1: float | None = None
+    meta_title_f1: float | None = None
+    meta_author_f1: float | None = None
+    meta_copyright_f1: float | None = None
+    meta_f1: float | None = None
 
     def __post_init__(self) -> None:
         _require_finite("s_note", self.s_note)
@@ -132,9 +144,9 @@ class PageMetrics:
                     f"latency_s must be non-negative (>= 0.0), got {self.latency_s!r}."
                 )
         if self.s_expr_music is not None:
-            _require_finite("s_expr_music", self.s_expr_music)
+            _require_unit_interval("s_expr_music", self.s_expr_music)
         if self.s_expr_text is not None:
-            _require_finite("s_expr_text", self.s_expr_text)
+            _require_unit_interval("s_expr_text", self.s_expr_text)
         if self.n_gt_text is not None and self.n_gt_text < 0:
             raise ValueError(
                 f"n_gt_text must be non-negative (>= 0), got {self.n_gt_text!r}."
@@ -144,7 +156,23 @@ class PageMetrics:
                 _require_finite(f"error_buckets[{k!r}]", v)
         if self.tuplet_f1 is not None:
             _require_unit_interval("tuplet_f1", self.tuplet_f1)
-        for _harm_k in ("harm_f1", "harm_bar_f1", "harm_bag_f1"):
+        for _harm_k in (
+            "harm_f1",
+            "harm_bar_f1",
+            "harm_bag_f1",
+            "text_lyric_f1",
+            "text_words_f1",
+            "text_tempo_f1",
+            "text_rehearsal_f1",
+            "figured_bass_f1",
+            "pedal_f1",
+            "volta_f1",
+            "part_name_f1",
+            "meta_title_f1",
+            "meta_author_f1",
+            "meta_copyright_f1",
+            "meta_f1",
+        ):
             _harm_v = getattr(self, _harm_k)
             if _harm_v is not None:
                 _require_unit_interval(_harm_k, _harm_v)
@@ -241,6 +269,66 @@ class PageMetrics:
             n_gt_harm=(
                 int(data["n_gt_harm"])
                 if data.get("n_gt_harm") is not None
+                else None
+            ),
+            text_lyric_f1=(
+                float(data["text_lyric_f1"])
+                if data.get("text_lyric_f1") is not None
+                else None
+            ),
+            text_words_f1=(
+                float(data["text_words_f1"])
+                if data.get("text_words_f1") is not None
+                else None
+            ),
+            text_tempo_f1=(
+                float(data["text_tempo_f1"])
+                if data.get("text_tempo_f1") is not None
+                else None
+            ),
+            text_rehearsal_f1=(
+                float(data["text_rehearsal_f1"])
+                if data.get("text_rehearsal_f1") is not None
+                else None
+            ),
+            figured_bass_f1=(
+                float(data["figured_bass_f1"])
+                if data.get("figured_bass_f1") is not None
+                else None
+            ),
+            pedal_f1=(
+                float(data["pedal_f1"])
+                if data.get("pedal_f1") is not None
+                else None
+            ),
+            volta_f1=(
+                float(data["volta_f1"])
+                if data.get("volta_f1") is not None
+                else None
+            ),
+            part_name_f1=(
+                float(data["part_name_f1"])
+                if data.get("part_name_f1") is not None
+                else None
+            ),
+            meta_title_f1=(
+                float(data["meta_title_f1"])
+                if data.get("meta_title_f1") is not None
+                else None
+            ),
+            meta_author_f1=(
+                float(data["meta_author_f1"])
+                if data.get("meta_author_f1") is not None
+                else None
+            ),
+            meta_copyright_f1=(
+                float(data["meta_copyright_f1"])
+                if data.get("meta_copyright_f1") is not None
+                else None
+            ),
+            meta_f1=(
+                float(data["meta_f1"])
+                if data.get("meta_f1") is not None
                 else None
             ),
         )
@@ -1131,53 +1219,94 @@ def build_report(
     if neg_pages and "non_music_fp_count" not in adv_scorecard:
         adv_scorecard["non_music_fp_count"] = nc_metrics["nc_fp"]
 
+    def _mean_non_null(attr: str) -> float | None:
+        vals = [
+            float(getattr(r.page, attr))
+            for r in results
+            if getattr(r.page, attr) is not None
+        ]
+        return round(sum(vals) / len(vals), 4) if vals else None
+
     axes_macro: dict[str, float | None] = {
         "s_note": round(s_note_m, 4),
         "s_struct": round(s_struct_m, 4),
         "s_expr": round(s_expr_m, 4),
         "s_play": round(s_play_m, 4),
-        "s_expr_music": None,
-        "s_expr_text": None,
+        "s_expr_music": _mean_non_null("s_expr_music"),
+        "s_expr_text": _mean_non_null("s_expr_text"),
         "s_expr_text_nonempty": None,
-        "harm_f1": None,
-        "harm_bar_f1": None,
-        "harm_bag_f1": None,
+        "harm_f1": _mean_non_null("harm_f1"),
+        "harm_bar_f1": _mean_non_null("harm_bar_f1"),
+        "harm_bag_f1": _mean_non_null("harm_bag_f1"),
+        "text_lyric_f1": _mean_non_null("text_lyric_f1"),
+        "text_words_f1": _mean_non_null("text_words_f1"),
+        "text_tempo_f1": _mean_non_null("text_tempo_f1"),
+        "text_rehearsal_f1": _mean_non_null("text_rehearsal_f1"),
+        "figured_bass_f1": _mean_non_null("figured_bass_f1"),
+        "meta_f1": _mean_non_null("meta_f1"),
     }
-    expr_music_vals = [r.page.s_expr_music for r in results if r.page.s_expr_music is not None]
-    if expr_music_vals:
-        axes_macro["s_expr_music"] = round(sum(expr_music_vals) / len(expr_music_vals), 4)
-    expr_text_vals = [r.page.s_expr_text for r in results if r.page.s_expr_text is not None]
-    if expr_text_vals:
-        axes_macro["s_expr_text"] = round(sum(expr_text_vals) / len(expr_text_vals), 4)
     expr_text_nonempty_vals = [
         r.page.s_expr_text
         for r in results
         if r.page.s_expr_text is not None
-        and r.page.n_gt_text is not None
-        and r.page.n_gt_text >= 1
+        and (
+            (r.page.n_gt_text is not None and r.page.n_gt_text > 0)
+            or r.page.s_expr_text < 1.0
+            or any(
+                f is not None
+                for f in (
+                    r.page.text_lyric_f1,
+                    r.page.text_words_f1,
+                    r.page.text_tempo_f1,
+                    r.page.text_rehearsal_f1,
+                    r.page.harm_f1,
+                    r.page.part_name_f1,
+                    r.page.meta_f1,
+                )
+            )
+        )
     ]
     if expr_text_nonempty_vals:
         axes_macro["s_expr_text_nonempty"] = round(
             sum(expr_text_nonempty_vals) / len(expr_text_nonempty_vals), 4
         )
-    harm_f1_vals = [r.page.harm_f1 for r in results if r.page.harm_f1 is not None]
-    if harm_f1_vals:
-        axes_macro["harm_f1"] = round(sum(harm_f1_vals) / len(harm_f1_vals), 4)
-    harm_bar_f1_vals = [r.page.harm_bar_f1 for r in results if r.page.harm_bar_f1 is not None]
-    if harm_bar_f1_vals:
-        axes_macro["harm_bar_f1"] = round(sum(harm_bar_f1_vals) / len(harm_bar_f1_vals), 4)
-    harm_bag_f1_vals = [r.page.harm_bag_f1 for r in results if r.page.harm_bag_f1 is not None]
-    if harm_bag_f1_vals:
-        axes_macro["harm_bag_f1"] = round(sum(harm_bag_f1_vals) / len(harm_bag_f1_vals), 4)
     harm_pages_gt = sum(
         1 for r in results if r.page.n_gt_harm is not None and r.page.n_gt_harm > 0
+    )
+    harm_pages_eval = sum(
+        1
+        for r in results
+        if r.page.harm_f1 is not None
+        or r.page.harm_bar_f1 is not None
+        or r.page.harm_bag_f1 is not None
     )
     harmony_telemetry = {
         "harm_f1": axes_macro["harm_f1"],
         "harm_bar_f1": axes_macro["harm_bar_f1"],
         "harm_bag_f1": axes_macro["harm_bag_f1"],
         "harm_pages_gt": harm_pages_gt,
-        "harm_pages_eval": max(len(harm_f1_vals), len(harm_bar_f1_vals), len(harm_bag_f1_vals)),
+        "harm_pages_eval": harm_pages_eval,
+    }
+    text_pages_gt = sum(
+        1 for r in results if r.page.n_gt_text is not None and r.page.n_gt_text > 0
+    )
+    text_telemetry = {
+        "lyric_f1": axes_macro["text_lyric_f1"],
+        "words_f1": axes_macro["text_words_f1"],
+        "tempo_f1": axes_macro["text_tempo_f1"],
+        "rehearsal_f1": axes_macro["text_rehearsal_f1"],
+        "harm_f1": axes_macro["harm_f1"],
+        "harm_bar_f1": axes_macro["harm_bar_f1"],
+        "harm_bag_f1": axes_macro["harm_bag_f1"],
+        "figured_bass_f1": axes_macro["figured_bass_f1"],
+        "pedal_f1": _mean_non_null("pedal_f1"),
+        "volta_f1": _mean_non_null("volta_f1"),
+        "part_name_f1": _mean_non_null("part_name_f1"),
+        "meta_title_f1": _mean_non_null("meta_title_f1"),
+        "meta_author_f1": _mean_non_null("meta_author_f1"),
+        "meta_copyright_f1": _mean_non_null("meta_copyright_f1"),
+        "meta_f1": axes_macro["meta_f1"],
+        "text_pages_gt": text_pages_gt,
     }
 
     # Layer 4: Catastrophic Failure Rate by reason across music pages
@@ -1197,6 +1326,7 @@ def build_report(
         "system_name": system_name,
         "nc_gate": nc_gate,
         "harmony_telemetry": harmony_telemetry,
+        "text_telemetry": text_telemetry,
         "layer1_headline": {
             "ns_score": round(ns.ns_score, 4),
             "ns_ci95": (

@@ -589,18 +589,30 @@ def validate_report(report: Mapping[str, Any]) -> list[str]:
         if not isinstance(ax, Mapping):
             errors.append("layer1_headline.axes_macro: must be an object")
         else:
-            for k in ("s_note", "s_struct", "s_expr", "s_play"):
-                v = ax.get(k)
-                if not _is_number(v) or not (0.0 <= float(v) <= 1.0):
-                    errors.append(f"layer1_headline.axes_macro.{k}: must be in [0, 1], got {v!r}")
-            for k in (
+            required_ax = ("s_note", "s_struct", "s_expr", "s_play")
+            optional_ax = (
                 "s_expr_music",
                 "s_expr_text",
                 "s_expr_text_nonempty",
                 "harm_f1",
                 "harm_bar_f1",
                 "harm_bag_f1",
-            ):
+                "text_lyric_f1",
+                "text_words_f1",
+                "text_tempo_f1",
+                "text_rehearsal_f1",
+                "figured_bass_f1",
+                "meta_f1",
+            )
+            allowed_ax = set(required_ax) | set(optional_ax)
+            for ak in ax:
+                if ak not in allowed_ax:
+                    errors.append(f"layer1_headline.axes_macro: unknown field {ak!r}")
+            for k in required_ax:
+                v = ax.get(k)
+                if not _is_number(v) or not (0.0 <= float(v) <= 1.0):
+                    errors.append(f"layer1_headline.axes_macro.{k}: must be in [0, 1], got {v!r}")
+            for k in optional_ax:
                 if k in ax and ax[k] is not None:
                     v = ax[k]
                     if not _is_number(v) or not (0.0 <= float(v) <= 1.0):
@@ -900,6 +912,47 @@ def validate_report(report: Mapping[str, Any]) -> list[str]:
                         errors.append(
                             f"harmony_telemetry.{ik}: must be integer >= 0, got {iv!r}"
                         )
+
+    # Optional top-level text_telemetry object
+    if "text_telemetry" in report:
+        tt = report["text_telemetry"]
+        if not isinstance(tt, Mapping):
+            errors.append("report: text_telemetry must be an object")
+        else:
+            tt_unit_keys = (
+                "lyric_f1",
+                "words_f1",
+                "tempo_f1",
+                "rehearsal_f1",
+                "harm_f1",
+                "harm_bar_f1",
+                "harm_bag_f1",
+                "figured_bass_f1",
+                "pedal_f1",
+                "volta_f1",
+                "part_name_f1",
+                "meta_title_f1",
+                "meta_author_f1",
+                "meta_copyright_f1",
+                "meta_f1",
+            )
+            allowed_tt_keys = set(tt_unit_keys) | {"text_pages_gt"}
+            for tk in tt:
+                if tk not in allowed_tt_keys:
+                    errors.append(f"text_telemetry: unknown field {tk!r}")
+            for tk in tt_unit_keys:
+                if tt.get(tk) is not None:
+                    tv = tt[tk]
+                    if not _is_number(tv) or not (0.0 <= float(tv) <= 1.0):
+                        errors.append(
+                            f"text_telemetry.{tk}: must be in [0, 1], got {tv!r}"
+                        )
+            if "text_pages_gt" in tt:
+                tpg = tt["text_pages_gt"]
+                if not isinstance(tpg, int) or isinstance(tpg, bool) or tpg < 0:
+                    errors.append(
+                        f"text_telemetry.text_pages_gt: must be integer >= 0, got {tpg!r}"
+                    )
 
     # Optional top-level provenance object
     if "provenance" in report:

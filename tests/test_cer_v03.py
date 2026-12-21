@@ -363,11 +363,15 @@ class TestCERV03ParsersAndMetrics(unittest.TestCase):
 
         res_wrong = align_and_score_cer(s_wrong, s_gt)
         self.assertAlmostEqual(res_wrong.f1_part_name, 0.0)
+        self.assertAlmostEqual(res_wrong.part_name_f1, 0.0)
         self.assertAlmostEqual(res_wrong.f1_instrument_name, 0.0)
-        # v0.2 headline axes are untouched by part-name mismatch
+        # Note, structure, playback, and musical expressives are untouched; visible <part-name>
+        # IS now fairly graded in s_expr_text & part_name_f1.
         self.assertAlmostEqual(res_wrong.s_note, 1.0)
         self.assertAlmostEqual(res_wrong.s_struct, 1.0)
-        self.assertAlmostEqual(res_wrong.s_expr, 1.0)
+        self.assertAlmostEqual(res_wrong.s_expr_music, 1.0)
+        self.assertAlmostEqual(res_wrong.s_expr_text, 0.0)
+        self.assertAlmostEqual(res_wrong.s_expr, 0.0)
         self.assertAlmostEqual(res_wrong.s_play, 1.0)
 
     def test_mid_measure_split_aloha_oe_regression_and_anti_gaming(self) -> None:

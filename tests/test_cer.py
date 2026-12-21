@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import tempfile
 import unittest
 import zipfile
@@ -1268,7 +1269,7 @@ class TestCERBugFixesAndInvariants(unittest.TestCase):
         res = align_and_score_cer(parse_musicxml(pred_ok_volta), parse_musicxml(gt_xml))
         self.assertAlmostEqual(res.s_expr_music, 1.0)
         self.assertAlmostEqual(res.s_expr_text, 0.0)
-        self.assertAlmostEqual(res.s_expr, 0.5)
+        self.assertAlmostEqual(res.s_expr, math.sqrt(2.0) / (math.sqrt(2.0) + 1.0))
         self.assertAlmostEqual(res.f1_volta, 1.0)
 
         # Pred missing volta -> f1_volta == 0.0
@@ -1328,7 +1329,8 @@ class TestCERBugFixesAndInvariants(unittest.TestCase):
         res_wrong = align_and_score_cer(parse_musicxml(pred_wrong_bpm), parse_musicxml(gt_xml))
         self.assertAlmostEqual(res_wrong.s_expr_text, 0.0)
 
-        # Legitimate mid-measure <offset> on <dynamics> and <words> must still require exact onset.
+        # Legitimate mid-measure <offset> on <dynamics> requires exact onset (0.0),
+        # while shifted-onset <words> in the same measure receives 0.7 partial credit.
         gt_offset_expr = _wrap_partwise(
             '<measure number="1">'
             + attrs
@@ -1347,7 +1349,7 @@ class TestCERBugFixesAndInvariants(unittest.TestCase):
         )
         res_strict = align_and_score_cer(parse_musicxml(pred_beat0_expr), parse_musicxml(gt_offset_expr))
         self.assertAlmostEqual(res_strict.s_expr_music, 0.0)
-        self.assertAlmostEqual(res_strict.s_expr_text, 0.0)
+        self.assertAlmostEqual(res_strict.s_expr_text, 0.7)
 
 
 if __name__ == "__main__":

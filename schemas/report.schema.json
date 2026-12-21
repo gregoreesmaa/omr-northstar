@@ -141,7 +141,13 @@
             "s_expr_text_nonempty": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
             "harm_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
             "harm_bar_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
-            "harm_bag_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
+            "harm_bag_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "text_lyric_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "text_words_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "text_tempo_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "text_rehearsal_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "figured_bass_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "meta_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
           }
         },
         "human_utility": {
@@ -303,6 +309,29 @@
       },
       "description": "Dedicated harmony chord-to-bar alignment telemetry across pages with GT or predicted <harmony>."
     },
+    "text_telemetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "lyric_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "words_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "tempo_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "rehearsal_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "harm_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "harm_bar_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "harm_bag_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "figured_bass_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "pedal_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "volta_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "part_name_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "meta_title_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "meta_author_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "meta_copyright_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "meta_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "text_pages_gt": { "type": "integer", "minimum": 0 }
+      },
+      "description": "Per-subtype textual and notation-label F1 telemetry across non-NC pages."
+    },
     "provenance": {
       "type": "object",
       "additionalProperties": false,
@@ -325,6 +354,10 @@
       "type": "array",
       "items": { "$ref": "#/$defs/page_summary" },
       "description": "Optional top-level per-page score roster for paired permutation significance testing."
+    },
+    "engraving_variance_breakdown": {
+      "type": ["object", "null"],
+      "description": "Optional per-engraving-axis breakdown across evaluated music pages."
     }
   }
 }

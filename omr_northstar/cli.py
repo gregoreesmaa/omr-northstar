@@ -12,6 +12,7 @@ import sys
 from typing import Any, Mapping, Sequence
 
 from .cer import (
+    _collect_score_metadata_buckets,
     _measure_transcribe_cost,
     _prune_empty_gt_parts,
     parse_musicxml,
@@ -91,6 +92,24 @@ def format_scorecard(report: dict[str, Any]) -> str:
             f"| S_expr={ax['s_expr']:.4f} | S_play={ax['s_play']:.4f}",
         ]
     )
+    tt = report.get("text_telemetry") or {}
+    text_parts: list[str] = []
+    for label, tt_key, ax_key in (
+        ("lyric", "lyric_f1", "text_lyric_f1"),
+        ("words", "words_f1", "text_words_f1"),
+        ("tempo", "tempo_f1", "text_tempo_f1"),
+        ("reh", "rehearsal_f1", "text_rehearsal_f1"),
+        ("harm_bar", "harm_bar_f1", "harm_bar_f1"),
+        ("fb", "figured_bass_f1", "figured_bass_f1"),
+        ("meta", "meta_f1", "meta_f1"),
+    ):
+        val = tt.get(tt_key)
+        if val is None:
+            val = ax.get(ax_key)
+        if val is not None:
+            text_parts.append(f"{label}={float(val):.4f}")
+    if text_parts:
+        lines.append(f"Text: {' | '.join(text_parts)}")
     ht = report.get("harmony_telemetry") or {}
     if ht.get("harm_f1") is not None or (ht.get("harm_pages_gt") or 0) > 0:
         def _fmt_h(v: Any) -> str:
@@ -240,6 +259,52 @@ def _find_prediction_file(
     return None
 
 
+def _gt_zero_subtype_metrics(gt_score: Any) -> dict[str, Any]:
+    """Compute zero-credit subtype metrics from GT presence for empty/unparseable pages."""
+    g_titles, g_authors, g_rights, g_part_names = _collect_score_metadata_buckets(gt_score)
+    gt_n_meta = len(g_titles) + len(g_authors) + len(g_rights) + len(g_part_names)
+    gt_tc = float(sum(_measure_transcribe_cost(m) for m in gt_score.measures) + 0.5 * gt_n_meta)
+    gt_has_tuplets = any(n.tuplet is not None for m in gt_score.measures for n in m.notes)
+    gt_n_harm = sum(
+        1 for m in gt_score.measures for d in m.directions if d.kind == "harmony"
+    )
+    gt_n_lyrics = sum(len(n.lyrics) for m in gt_score.measures for n in m.notes)
+    gt_n_words = sum(
+        1 for m in gt_score.measures for d in m.directions if d.kind == "words"
+    )
+    gt_n_tempo = sum(
+        1 for m in gt_score.measures for d in m.directions if d.kind == "tempo"
+    )
+    gt_n_rehearsal = sum(
+        1 for m in gt_score.measures for d in m.directions if d.kind == "rehearsal"
+    )
+    gt_n_text = gt_n_lyrics + gt_n_harm + gt_n_words + gt_n_tempo + gt_n_rehearsal + gt_n_meta
+    gt_has_fb = any(bool(m.figured_bass) for m in gt_score.measures)
+    gt_has_pedal = any(bool(m.pedals) for m in gt_score.measures)
+    gt_has_volta = any(m.volta is not None for m in gt_score.measures)
+    return {
+        "gt_tc": gt_tc,
+        "n_gt_text": gt_n_text,
+        "tuplet_f1": 0.0 if gt_has_tuplets else None,
+        "harm_f1": 0.0 if gt_n_harm > 0 else None,
+        "harm_bar_f1": 0.0 if gt_n_harm > 0 else None,
+        "harm_bag_f1": 0.0 if gt_n_harm > 0 else None,
+        "n_gt_harm": gt_n_harm,
+        "text_lyric_f1": 0.0 if gt_n_lyrics > 0 else None,
+        "text_words_f1": 0.0 if gt_n_words > 0 else None,
+        "text_tempo_f1": 0.0 if gt_n_tempo > 0 else None,
+        "text_rehearsal_f1": 0.0 if gt_n_rehearsal > 0 else None,
+        "figured_bass_f1": 0.0 if gt_has_fb else None,
+        "pedal_f1": 0.0 if gt_has_pedal else None,
+        "volta_f1": 0.0 if gt_has_volta else None,
+        "part_name_f1": 0.0 if g_part_names else None,
+        "meta_title_f1": 0.0 if g_titles else None,
+        "meta_author_f1": 0.0 if g_authors else None,
+        "meta_copyright_f1": 0.0 if g_rights else None,
+        "meta_f1": 0.0 if gt_n_meta > 0 else None,
+    }
+
+
 def _make_unparseable_page(
     *,
     page_id: str,
@@ -256,11 +321,24 @@ def _make_unparseable_page(
     is_negative_control: bool,
     engraving_variance: Mapping[str, Any] | None = None,
     dpi_bucket: str | None = None,
+    n_gt_text: int | None = None,
     tuplet_f1: float | None = None,
     harm_f1: float | None = None,
     harm_bar_f1: float | None = None,
     harm_bag_f1: float | None = None,
     n_gt_harm: int | None = None,
+    text_lyric_f1: float | None = None,
+    text_words_f1: float | None = None,
+    text_tempo_f1: float | None = None,
+    text_rehearsal_f1: float | None = None,
+    figured_bass_f1: float | None = None,
+    pedal_f1: float | None = None,
+    volta_f1: float | None = None,
+    part_name_f1: float | None = None,
+    meta_title_f1: float | None = None,
+    meta_author_f1: float | None = None,
+    meta_copyright_f1: float | None = None,
+    meta_f1: float | None = None,
 ) -> PageMetrics:
     unparseable_buckets = {
         k: (100.0 if k == "hallucination_truncation_pct" else 0.0)
@@ -289,7 +367,8 @@ def _make_unparseable_page(
         engraver=engraver,
         error_buckets=unparseable_buckets,
         s_expr_music=0.0,
-        s_expr_text=0.0,
+        s_expr_text=0.0 if (n_gt_text is not None and n_gt_text > 0) else 1.0,
+        n_gt_text=n_gt_text,
         source_type=source_type,
         visual_severity=visual_severity,
         is_negative_control=is_negative_control,
@@ -300,6 +379,18 @@ def _make_unparseable_page(
         harm_bar_f1=harm_bar_f1,
         harm_bag_f1=harm_bag_f1,
         n_gt_harm=n_gt_harm,
+        text_lyric_f1=text_lyric_f1,
+        text_words_f1=text_words_f1,
+        text_tempo_f1=text_tempo_f1,
+        text_rehearsal_f1=text_rehearsal_f1,
+        figured_bass_f1=figured_bass_f1,
+        pedal_f1=pedal_f1,
+        volta_f1=volta_f1,
+        part_name_f1=part_name_f1,
+        meta_title_f1=meta_title_f1,
+        meta_author_f1=meta_author_f1,
+        meta_copyright_f1=meta_copyright_f1,
+        meta_f1=meta_f1,
     )
 
 
@@ -344,17 +435,13 @@ def _eval_single_page_task(
     found = _find_prediction_file(pred_dir, page_id)
     if found is None:
         gt_score = _prune_empty_gt_parts(raw_gt)
-        gt_tc = float(sum(_measure_transcribe_cost(m) for m in gt_score.measures))
-        gt_has_tuplets = any(n.tuplet is not None for m in gt_score.measures for n in m.notes)
-        gt_n_harm = sum(
-            1 for m in gt_score.measures for d in m.directions if d.kind == "harmony"
-        )
+        gt_defaults = _gt_zero_subtype_metrics(gt_score)
         return _make_unparseable_page(
             page_id=page_id,
             work_id=work_id,
             domain=domain,
             tier=tier,
-            gt_tc=gt_tc,
+            gt_tc=gt_defaults["gt_tc"],
             n_gt=gt_score.total_notes,
             m_gt=gt_score.total_measures,
             paired_anchor_id=paired_anchor_id,
@@ -364,22 +451,32 @@ def _eval_single_page_task(
             is_negative_control=effective_nc,
             engraving_variance=engraving_variance,
             dpi_bucket=dpi_bucket,
-            tuplet_f1=0.0 if gt_has_tuplets else None,
-            harm_f1=0.0 if gt_n_harm > 0 else None,
-            harm_bar_f1=0.0 if gt_n_harm > 0 else None,
-            harm_bag_f1=0.0 if gt_n_harm > 0 else None,
-            n_gt_harm=gt_n_harm,
+            n_gt_text=gt_defaults["n_gt_text"],
+            tuplet_f1=gt_defaults["tuplet_f1"],
+            harm_f1=gt_defaults["harm_f1"],
+            harm_bar_f1=gt_defaults["harm_bar_f1"],
+            harm_bag_f1=gt_defaults["harm_bag_f1"],
+            n_gt_harm=gt_defaults["n_gt_harm"],
+            text_lyric_f1=gt_defaults["text_lyric_f1"],
+            text_words_f1=gt_defaults["text_words_f1"],
+            text_tempo_f1=gt_defaults["text_tempo_f1"],
+            text_rehearsal_f1=gt_defaults["text_rehearsal_f1"],
+            figured_bass_f1=gt_defaults["figured_bass_f1"],
+            pedal_f1=gt_defaults["pedal_f1"],
+            volta_f1=gt_defaults["volta_f1"],
+            part_name_f1=gt_defaults["part_name_f1"],
+            meta_title_f1=gt_defaults["meta_title_f1"],
+            meta_author_f1=gt_defaults["meta_author_f1"],
+            meta_copyright_f1=gt_defaults["meta_copyright_f1"],
+            meta_f1=gt_defaults["meta_f1"],
         )
 
     pred_kind, pred_path = found
     try:
         if pred_kind in ("empty_json", "abstain"):
             gt_score = _prune_empty_gt_parts(raw_gt)
-            gt_tc = float(sum(_measure_transcribe_cost(m) for m in gt_score.measures))
-            gt_has_tuplets = any(n.tuplet is not None for m in gt_score.measures for n in m.notes)
-            gt_n_harm = sum(
-                1 for m in gt_score.measures for d in m.directions if d.kind == "harmony"
-            )
+            gt_defaults = _gt_zero_subtype_metrics(gt_score)
+            gt_tc = gt_defaults["gt_tc"]
             if pred_kind == "empty_json":
                 sentinel = json.loads(pred_path.read_text(encoding="utf-8-sig"))
                 if not isinstance(sentinel, Mapping) or sentinel.get("has_music", False) is not False:
@@ -411,7 +508,8 @@ def _eval_single_page_task(
                     is_negative_control=True,
                     engraving_variance=engraving_variance,
                     dpi_bucket=dpi_bucket,
-                    n_gt_harm=gt_n_harm,
+                    n_gt_text=gt_defaults["n_gt_text"],
+                    n_gt_harm=gt_defaults["n_gt_harm"],
                 )
             return PageMetrics(
                 page_id=page_id,
@@ -434,16 +532,31 @@ def _eval_single_page_task(
                 m_pred=0,
                 paired_anchor_id=paired_anchor_id,
                 engraver=engraver,
+                s_expr_music=0.0,
+                s_expr_text=0.0 if gt_defaults["n_gt_text"] > 0 else 1.0,
                 source_type=source_type,
                 visual_severity=visual_severity,
                 is_negative_control=False,
                 engraving_variance=engraving_variance,
                 dpi_bucket=dpi_bucket,
-                tuplet_f1=0.0 if gt_has_tuplets else None,
-                harm_f1=0.0 if gt_n_harm > 0 else None,
-                harm_bar_f1=0.0 if gt_n_harm > 0 else None,
-                harm_bag_f1=0.0 if gt_n_harm > 0 else None,
-                n_gt_harm=gt_n_harm,
+                n_gt_text=gt_defaults["n_gt_text"],
+                tuplet_f1=gt_defaults["tuplet_f1"],
+                harm_f1=gt_defaults["harm_f1"],
+                harm_bar_f1=gt_defaults["harm_bar_f1"],
+                harm_bag_f1=gt_defaults["harm_bag_f1"],
+                n_gt_harm=gt_defaults["n_gt_harm"],
+                text_lyric_f1=gt_defaults["text_lyric_f1"],
+                text_words_f1=gt_defaults["text_words_f1"],
+                text_tempo_f1=gt_defaults["text_tempo_f1"],
+                text_rehearsal_f1=gt_defaults["text_rehearsal_f1"],
+                figured_bass_f1=gt_defaults["figured_bass_f1"],
+                pedal_f1=gt_defaults["pedal_f1"],
+                volta_f1=gt_defaults["volta_f1"],
+                part_name_f1=gt_defaults["part_name_f1"],
+                meta_title_f1=gt_defaults["meta_title_f1"],
+                meta_author_f1=gt_defaults["meta_author_f1"],
+                meta_copyright_f1=gt_defaults["meta_copyright_f1"],
+                meta_f1=gt_defaults["meta_f1"],
             )
         pred_xml = read_musicxml_text(pred_path)
         return score_musicxml_pair(
@@ -464,17 +577,13 @@ def _eval_single_page_task(
         )
     except Exception:
         gt_score = _prune_empty_gt_parts(raw_gt)
-        gt_tc = float(sum(_measure_transcribe_cost(m) for m in gt_score.measures))
-        gt_has_tuplets = any(n.tuplet is not None for m in gt_score.measures for n in m.notes)
-        gt_n_harm = sum(
-            1 for m in gt_score.measures for d in m.directions if d.kind == "harmony"
-        )
+        gt_defaults = _gt_zero_subtype_metrics(gt_score)
         return _make_unparseable_page(
             page_id=page_id,
             work_id=work_id,
             domain=domain,
             tier=tier,
-            gt_tc=gt_tc,
+            gt_tc=gt_defaults["gt_tc"],
             n_gt=gt_score.total_notes,
             m_gt=gt_score.total_measures,
             paired_anchor_id=paired_anchor_id,
@@ -484,11 +593,24 @@ def _eval_single_page_task(
             is_negative_control=effective_nc,
             engraving_variance=engraving_variance,
             dpi_bucket=dpi_bucket,
-            tuplet_f1=0.0 if gt_has_tuplets else None,
-            harm_f1=0.0 if gt_n_harm > 0 else None,
-            harm_bar_f1=0.0 if gt_n_harm > 0 else None,
-            harm_bag_f1=0.0 if gt_n_harm > 0 else None,
-            n_gt_harm=gt_n_harm,
+            n_gt_text=gt_defaults["n_gt_text"],
+            tuplet_f1=gt_defaults["tuplet_f1"],
+            harm_f1=gt_defaults["harm_f1"],
+            harm_bar_f1=gt_defaults["harm_bar_f1"],
+            harm_bag_f1=gt_defaults["harm_bag_f1"],
+            n_gt_harm=gt_defaults["n_gt_harm"],
+            text_lyric_f1=gt_defaults["text_lyric_f1"],
+            text_words_f1=gt_defaults["text_words_f1"],
+            text_tempo_f1=gt_defaults["text_tempo_f1"],
+            text_rehearsal_f1=gt_defaults["text_rehearsal_f1"],
+            figured_bass_f1=gt_defaults["figured_bass_f1"],
+            pedal_f1=gt_defaults["pedal_f1"],
+            volta_f1=gt_defaults["volta_f1"],
+            part_name_f1=gt_defaults["part_name_f1"],
+            meta_title_f1=gt_defaults["meta_title_f1"],
+            meta_author_f1=gt_defaults["meta_author_f1"],
+            meta_copyright_f1=gt_defaults["meta_copyright_f1"],
+            meta_f1=gt_defaults["meta_f1"],
         )
 
 
