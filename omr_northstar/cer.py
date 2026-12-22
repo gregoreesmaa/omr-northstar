@@ -3213,11 +3213,17 @@ def _measure_transcribe_cost(m: CERMeasure) -> float:
     return 2.5 * n_notes + 1.0 * n_rests + 0.5 * n_expr
 
 
+_SYSTEM_LEVEL_DIRECTION_KINDS: tuple[str, ...] = ("tempo", "rehearsal", "words")
+
+
 def _prune_empty_gt_parts(gt: CERScore) -> CERScore:
     """Prune completely empty GT parts (0 notes across all measures) when GT has notes.
 
     Prevents hidden/tacet empty staves from inflating m_gt, MER, wFPP, or
     triggering false structural_collapse while preserving empty/negative control pages.
+    Hoists system-level directions (tempo, rehearsal, and system-level words on
+    measure 1 or matching measure numbers) from pruned parts onto the first
+    surviving non-empty part without duplication.
     """
     if gt.total_notes == 0:
         return gt
@@ -3234,6 +3240,58 @@ def _prune_empty_gt_parts(gt: CERScore) -> CERScore:
 
     kept_parts = tuple(pid for pid in gt.parts if part_has_notes.get(pid, False))
     kept_set = set(kept_parts)
+    first_kept_pid = kept_parts[0]
+
+    first_kept_measures = [m for m in gt.measures if m.part_id == first_kept_pid]
+    first_kept_by_num_idx: dict[tuple[str, int], int] = {}
+    first_kept_by_num: dict[str, int] = {}
+    first_kept_by_idx: dict[int, int] = {}
+    for k_pos, km in enumerate(first_kept_measures):
+        first_kept_by_num_idx.setdefault((km.number, km.index), k_pos)
+        first_kept_by_num.setdefault(km.number, k_pos)
+        first_kept_by_idx.setdefault(km.index, k_pos)
+
+    def _dir_dedup_key(
+        d: CERDirection, staff: int
+    ) -> tuple[str, str, int, Fraction, Fraction | None]:
+        norm_val = _norm_text_for_cer(d.value, is_words=(d.kind == "words"))
+        return (d.kind, norm_val, staff, d.onset, d.end_onset)
+
+    hoisted_by_pos: dict[int, list[CERDirection]] = defaultdict(list)
+    seen_by_pos: dict[int, set[tuple[str, str, int, Fraction, Fraction | None]]] = {
+        k_pos: {_dir_dedup_key(d, d.staff) for d in km.directions}
+        for k_pos, km in enumerate(first_kept_measures)
+    }
+
+    for m in gt.measures:
+        if m.part_id in kept_set or not m.directions:
+            continue
+        for d in m.directions:
+            if d.kind not in _SYSTEM_LEVEL_DIRECTION_KINDS:
+                continue
+            target_pos: int | None = None
+            if (m.number, m.index) in first_kept_by_num_idx:
+                target_pos = first_kept_by_num_idx[(m.number, m.index)]
+            elif m.number in first_kept_by_num:
+                target_pos = first_kept_by_num[m.number]
+            elif (
+                d.kind in ("tempo", "rehearsal") or m.index == 0 or m.number == "1"
+            ) and m.index in first_kept_by_idx:
+                target_pos = first_kept_by_idx[m.index]
+            if target_pos is None:
+                continue
+
+            target_m = first_kept_measures[target_pos]
+            target_staff = (
+                1
+                if (1 in target_m.contexts or not target_m.contexts)
+                else min(target_m.contexts)
+            )
+            hoisted_dir = d if d.staff == target_staff else replace(d, staff=target_staff)
+            dk = _dir_dedup_key(hoisted_dir, target_staff)
+            if dk not in seen_by_pos[target_pos]:
+                seen_by_pos[target_pos].add(dk)
+                hoisted_by_pos[target_pos].append(hoisted_dir)
 
     # Preserve local visual system break measure indices even if they were annotated on a pruned part
     break_local_indices = {
@@ -3244,10 +3302,16 @@ def _prune_empty_gt_parts(gt: CERScore) -> CERScore:
 
     new_measures: list[CERMeasure] = []
     new_breaks: list[int] = []
+    first_kept_pos = 0
     for m in gt.measures:
         if m.part_id in kept_set:
             if m.index in break_local_indices:
                 new_breaks.append(len(new_measures))
+            if m.part_id == first_kept_pid:
+                extra_dirs = hoisted_by_pos.get(first_kept_pos)
+                if extra_dirs:
+                    m = replace(m, directions=m.directions + tuple(extra_dirs))
+                first_kept_pos += 1
             new_measures.append(m)
 
     return CERScore(

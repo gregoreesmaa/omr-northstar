@@ -1351,6 +1351,105 @@ class TestCERBugFixesAndInvariants(unittest.TestCase):
         self.assertAlmostEqual(res_strict.s_expr_music, 0.0)
         self.assertAlmostEqual(res_strict.s_expr_text, 0.7)
 
+    def test_prune_empty_gt_parts_hoists_system_directions_without_duplication(self) -> None:
+        """Pruning tacet P1 must hoist system tempo/words/rehearsal onto first surviving part without duplicating."""
+        attrs = (
+            "<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time>"
+            "<clef><sign>G</sign><line>2</line></clef></attributes>"
+        )
+        gt_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1">'
+            "<part-list>"
+            '<score-part id="P1"><part-name>Flute</part-name></score-part>'
+            '<score-part id="P2"><part-name>Oboe</part-name></score-part>'
+            '<score-part id="P3"><part-name>Violin</part-name></score-part>'
+            "</part-list>"
+            '<part id="P1">'
+            '<measure number="1">'
+            + attrs
+            + '<direction><direction-type><words>Andante moderato</words></direction-type></direction>'
+            + '<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>60</per-minute></metronome></direction-type></direction>'
+            + '<direction><direction-type><dynamics><pp/></dynamics></direction-type></direction>'
+            + "<note><rest/><duration>4</duration><voice>1</voice></note>"
+            + "</measure>"
+            '<measure number="2">'
+            + '<direction><direction-type><rehearsal>A</rehearsal></direction-type></direction>'
+            + '<direction><direction-type><words>rit.</words></direction-type></direction>'
+            + "<note><rest/><duration>4</duration><voice>1</voice></note>"
+            + "</measure>"
+            "</part>"
+            '<part id="P2">'
+            '<measure number="1">'
+            + attrs
+            + '<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>60</per-minute></metronome></direction-type></direction>'
+            + "<note><rest/><duration>4</duration><voice>1</voice></note>"
+            + "</measure>"
+            '<measure number="2">'
+            + "<note><rest/><duration>4</duration><voice>1</voice></note>"
+            + "</measure>"
+            "</part>"
+            '<part id="P3">'
+            '<measure number="1">'
+            + attrs
+            + '<direction><direction-type><words>Andante moderato</words></direction-type></direction>'
+            + _note_xml("C", 5, 4)
+            + "</measure>"
+            '<measure number="2">'
+            + _note_xml("D", 5, 4)
+            + "</measure>"
+            "</part>"
+            "</score-partwise>"
+        )
+        # Pred emits tempo/words/rehearsal directly on the surviving part (without P1/P2)
+        pred_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1">'
+            "<part-list>"
+            '<score-part id="P3"><part-name>Violin</part-name></score-part>'
+            "</part-list>"
+            '<part id="P3">'
+            '<measure number="1">'
+            + attrs
+            + '<direction><direction-type><words>Andante moderato</words></direction-type></direction>'
+            + '<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>60</per-minute></metronome></direction-type></direction>'
+            + _note_xml("C", 5, 4)
+            + "</measure>"
+            '<measure number="2">'
+            + '<direction><direction-type><rehearsal>A</rehearsal></direction-type></direction>'
+            + '<direction><direction-type><words>rit.</words></direction-type></direction>'
+            + _note_xml("D", 5, 4)
+            + "</measure>"
+            "</part>"
+            "</score-partwise>"
+        )
+        pm = score_musicxml_pair(
+            pred_xml, gt_xml, page_id="cond_tacet_hoist", work_id="w_cond", domain="CDR"
+        )
+        self.assertAlmostEqual(pm.text_tempo_f1, 1.0)
+        self.assertAlmostEqual(pm.text_words_f1, 1.0)
+        self.assertAlmostEqual(pm.text_rehearsal_f1, 1.0)
+        self.assertAlmostEqual(pm.s_expr_text, 1.0)
+        self.assertAlmostEqual(pm.s_expr_music, 1.0)  # P1's part-local pp was NOT hoisted
+
+        # Also verify Oracle self-scoring on the same conductor score preserves non-null 1.0 telemetry
+        # and does not duplicate Andante moderato or quarter=60.
+        from omr_northstar.cer import _prune_empty_gt_parts
+
+        pruned = _prune_empty_gt_parts(parse_musicxml(gt_xml))
+        self.assertEqual(pruned.parts, ("P3",))
+        m1_dirs = [(d.kind, d.value) for d in pruned.measures[0].directions]
+        m2_dirs = [(d.kind, d.value) for d in pruned.measures[1].directions]
+        self.assertEqual(m1_dirs.count(("words", "Andante moderato")), 1)
+        self.assertEqual(m1_dirs.count(("tempo", "quarter=60")), 1)
+        self.assertNotIn(("dynamic", "pp"), m1_dirs)
+        self.assertEqual(m2_dirs, [("rehearsal", "A"), ("words", "rit.")])
+
+        pm_oracle = score_musicxml_pair(
+            gt_xml, gt_xml, page_id="cond_tacet_oracle", work_id="w_cond", domain="CDR"
+        )
+        self.assertAlmostEqual(pm_oracle.text_tempo_f1, 1.0)
+        self.assertAlmostEqual(pm_oracle.text_words_f1, 1.0)
+        self.assertAlmostEqual(pm_oracle.text_rehearsal_f1, 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
