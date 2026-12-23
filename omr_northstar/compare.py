@@ -163,6 +163,18 @@ def compare_reports(
     split_b = str(report_b.get("split", ""))
     split_mismatch = bool(split_a and split_b and split_a != split_b)
 
+    sha_a = str((report_a.get("provenance") or {}).get("manifest_sha256", "") or "")
+    sha_b = str((report_b.get("provenance") or {}).get("manifest_sha256", "") or "")
+    manifest_mismatch = bool((sha_a and sha_b and sha_a != sha_b) or n_only_a > 0 or n_only_b > 0)
+    manifest_warning: str | None = None
+    if manifest_mismatch:
+        manifest_warning = (
+            f"MANIFEST MISMATCH: comparing different page sets/manifests "
+            f"(sha_a={sha_a[:12] or 'none'}, sha_b={sha_b[:12] or 'none'}, "
+            f"paired={len(common_ids)}, only_a={n_only_a}, only_b={n_only_b}). "
+            f"Headline NS/CFR deltas are NOT apples-to-apples!"
+        )
+
     # Overall paired work-clustered Q permutation p-value
     all_diffs = _cluster_diffs_by_work(common_ids, pages_a, pages_b)
     overall_p = (
@@ -375,6 +387,10 @@ def compare_reports(
         "split_a": split_a,
         "split_b": split_b,
         "split_mismatch": split_mismatch,
+        "manifest_sha256_a": sha_a or None,
+        "manifest_sha256_b": sha_b or None,
+        "manifest_mismatch": manifest_mismatch,
+        "manifest_warning": manifest_warning,
         "n_only_a": n_only_a,
         "n_only_b": n_only_b,
         "alpha": alpha,
@@ -394,6 +410,11 @@ def format_comparison(diff: Mapping[str, Any]) -> str:
     p_str = f"p={h['p_value']:.4f}" if h["p_value"] is not None else "p=N/A"
     lines = [
         f"=== OMR-NorthStar Comparison: {diff['system_a']} -> {diff['system_b']} ===",
+        *(
+            [f"WARNING: {diff['manifest_warning']}"]
+            if diff.get("manifest_warning")
+            else []
+        ),
         f"Headline NS : {h['ns_a']:.2f} -> {h['ns_b']:.2f} ({h['ns_delta']:+.2f}, {p_str}, paired={h['n_paired_pages']})",
         f"M_geom Delta: {h['m_geom_delta']:+.2f} | Worst Q Delta: {h['worst_stratum_q_delta']:+.2f} | CFR_max Delta: {h['cfr_max_delta']:+.4f}",
         "",
