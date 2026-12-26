@@ -1280,7 +1280,8 @@ def parse_musicxml(xml_str: str) -> CERScore:
         staff_transpose: dict[int, int] = {}
         part_transpose_spec: CERTranspose = CERTranspose()
         staff_transpose_spec: dict[int, CERTranspose] = {}
-        key_fifths = 0
+        part_key_fifths: int = 0
+        staff_key_fifths: dict[int, int] = {1: 0}
         initialized_context = False
 
         # Carry open wedges across measures keyed by (staff, wedge_number)
@@ -1361,6 +1362,7 @@ def parse_musicxml(xml_str: str) -> CERScore:
                         part_max_staff = max(part_max_staff, num_staves)
                         for s_i in range(1, num_staves + 1):
                             staff_clefs.setdefault(s_i, "F4" if s_i == 2 else "G2")
+                            staff_key_fifths.setdefault(s_i, part_key_fifths)
                             staff_ottava.setdefault(s_i, 0)
                             staff_time.setdefault(s_i, part_time)
                             staff_senza_misura.setdefault(s_i, part_senza_misura)
@@ -1441,17 +1443,33 @@ def parse_musicxml(xml_str: str) -> CERScore:
                         fifths_txt = _child_text(key_el, "fifths")
                         if fifths_txt:
                             new_fifths = _parse_int(fifths_txt, 0)
-                            if is_mid_context and new_fifths != key_fifths:
-                                k_num_txt = key_el.attrib.get("number")
-                                k_staff = (
-                                    _validate_staff_number(_parse_int(k_num_txt, 1), "key staff")
-                                    if k_num_txt
-                                    else 0
-                                )
-                                context_changes.append(
-                                    (k_staff, _snap_rational(cursor), "key", str(new_fifths))
-                                )
-                            key_fifths = new_fifths
+                            k_num_txt = key_el.attrib.get("number")
+                            k_staff = (
+                                _validate_staff_number(_parse_int(k_num_txt, 1), "key staff")
+                                if k_num_txt
+                                else 0
+                            )
+                            if k_staff > 0:
+                                prev_k = staff_key_fifths.get(k_staff, part_key_fifths)
+                                if is_mid_context and new_fifths != prev_k:
+                                    context_changes.append(
+                                        (k_staff, _snap_rational(cursor), "key", str(new_fifths))
+                                    )
+                                staff_key_fifths[k_staff] = new_fifths
+                                part_max_staff = max(part_max_staff, k_staff)
+                            else:
+                                n_active_staves = max(1, num_staves, part_max_staff)
+                                if is_mid_context:
+                                    c_onset = _snap_rational(cursor)
+                                    for s_i in range(1, n_active_staves + 1):
+                                        prev_k = staff_key_fifths.get(s_i, part_key_fifths)
+                                        if new_fifths != prev_k:
+                                            context_changes.append(
+                                                (s_i, c_onset, "key", str(new_fifths))
+                                            )
+                                part_key_fifths = new_fifths
+                                for s_i in range(1, n_active_staves + 1):
+                                    staff_key_fifths[s_i] = part_key_fifths
 
                     for time_el in _iter_children(child, "time"):
                         t_num_txt = time_el.attrib.get("number")
@@ -1504,13 +1522,18 @@ def parse_musicxml(xml_str: str) -> CERScore:
                                 staff_senza_misura[t_staff] = False
                                 part_max_staff = max(part_max_staff, t_staff)
                             else:
-                                if is_mid_context and (new_num, new_den) != part_time:
-                                    context_changes.append(
-                                        (0, _snap_rational(cursor), "time", f"{new_num}/{new_den}")
-                                    )
+                                n_active_staves = max(1, num_staves, part_max_staff)
+                                if is_mid_context:
+                                    c_onset = _snap_rational(cursor)
+                                    for s_i in range(1, n_active_staves + 1):
+                                        prev_t = staff_time.get(s_i, part_time)
+                                        if (new_num, new_den) != prev_t:
+                                            context_changes.append(
+                                                (s_i, c_onset, "time", f"{new_num}/{new_den}")
+                                            )
                                 part_time = (new_num, new_den)
                                 part_senza_misura = False
-                                for s_i in range(1, max(num_staves, part_max_staff) + 1):
+                                for s_i in range(1, n_active_staves + 1):
                                     staff_time[s_i] = part_time
                                     staff_senza_misura[s_i] = False
 
@@ -1533,6 +1556,7 @@ def parse_musicxml(xml_str: str) -> CERScore:
                             context_changes.append((s_num, _snap_rational(cursor), "clef", clef_str))
                         staff_clefs[s_num] = clef_str
                         staff_clef_initialized.add(s_num)
+                        staff_key_fifths.setdefault(s_num, part_key_fifths)
                         staff_ottava.setdefault(s_num, 0)
                         staff_time.setdefault(s_num, part_time)
                         staff_senza_misura.setdefault(s_num, part_senza_misura)
@@ -2045,6 +2069,7 @@ def parse_musicxml(xml_str: str) -> CERScore:
                         part_max_staff = staff
                     if staff not in staff_clefs:
                         staff_clefs[staff] = "F4" if staff == 2 else "G2"
+                        staff_key_fifths.setdefault(staff, part_key_fifths)
                         staff_ottava.setdefault(staff, 0)
                         staff_time.setdefault(staff, part_time)
                         staff_senza_misura.setdefault(staff, part_senza_misura)
@@ -2268,7 +2293,7 @@ def parse_musicxml(xml_str: str) -> CERScore:
                         if ctx is None:
                             ctx = CERContext(
                                 clef=staff_clefs[staff],
-                                key_fifths=key_fifths,
+                                key_fifths=staff_key_fifths.get(staff, part_key_fifths),
                                 time_num=cur_time_num,
                                 time_den=cur_time_den,
                                 ottava=staff_ottava[staff],
@@ -2339,7 +2364,7 @@ def parse_musicxml(xml_str: str) -> CERScore:
             measure_contexts = {
                 s_i: CERContext(
                     clef=staff_clefs.get(s_i, "F4" if s_i == 2 else "G2"),
-                    key_fifths=key_fifths,
+                    key_fifths=staff_key_fifths.get(s_i, part_key_fifths),
                     time_num=staff_time.get(s_i, part_time)[0],
                     time_den=staff_time.get(s_i, part_time)[1],
                     ottava=staff_ottava.get(s_i, 0),
@@ -4625,10 +4650,23 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     # predicted bar's unrolled length to the GT partial bar length when all
     # predicted notes finish within the GT partial bar duration.
     gt_max_idx_by_base: dict[str, int] = defaultdict(int)
+    gt_base_actual: dict[tuple[str, int], Fraction] = defaultdict(Fraction)
+    gt_base_partial_flag: dict[tuple[str, int], bool] = defaultdict(bool)
     for mg in gt_eff.measures:
         bpid = _base_part_id(mg.part_id)
         if mg.index > gt_max_idx_by_base[bpid]:
             gt_max_idx_by_base[bpid] = mg.index
+        key_bm = (bpid, mg.index)
+        if mg.is_implicit or mg.is_senza_misura:
+            gt_base_partial_flag[key_bm] = True
+        mg_end = max(
+            [n.onset + n.duration for n in mg.notes if not n.grace]
+            + [r.onset + r.duration for r in mg.rests]
+            + [f.onset + f.duration for f in mg.forwards],
+            default=Fraction(0),
+        )
+        if mg_end > gt_base_actual[key_bm]:
+            gt_base_actual[key_bm] = mg_end
     forced_pred_lens: dict[tuple[str, int], Fraction] = {}
     for p_i, g_i in alignment:
         if p_i is None or g_i is None:
@@ -4637,28 +4675,24 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         mg = gt_eff.measures[g_i]
         g_ctx = next(iter(mg.contexts.values()), CERContext())
         g_nom = Fraction(g_ctx.time_num, g_ctx.time_den)
-        g_act = max(
-            [n.onset + n.duration for n in mg.notes if not n.grace]
-            + [r.onset + r.duration for r in mg.rests]
-            + [f.onset + f.duration for f in mg.forwards],
-            default=Fraction(0),
-        )
         g_bpid = _base_part_id(mg.part_id)
-        g_is_partial = (mg.is_implicit or mg.is_senza_misura) or (
+        g_key_bm = (g_bpid, mg.index)
+        g_part_act = gt_base_actual[g_key_bm]
+        g_is_partial = gt_base_partial_flag[g_key_bm] or (
             gt_max_idx_by_base[g_bpid] >= 1
             and mg.index in (0, gt_max_idx_by_base[g_bpid])
-            and Fraction(0) < g_act < g_nom
+            and Fraction(0) < g_part_act < g_nom
         )
-        if g_is_partial and Fraction(0) < g_act < g_nom:
+        if g_is_partial and Fraction(0) < g_part_act < g_nom:
             p_note_end = max(
                 (n.onset + n.duration for n in mp.notes if not n.grace),
                 default=Fraction(0),
             )
-            if p_note_end <= g_act:
-                forced_pred_lens[(mp.part_id, mp.index)] = g_act
+            if p_note_end <= g_part_act:
+                forced_pred_lens[(mp.part_id, mp.index)] = g_part_act
 
     play_pred, n_play_pred = _extract_sounding_event_counts(
-        pred, forced_measure_lens=forced_pred_lens or None
+        pred_eff, forced_measure_lens=forced_pred_lens or None
     )
     play_gt, n_play_gt = _extract_sounding_event_counts(gt_eff)
     play_matched = _multiset_intersection_size(play_pred, play_gt)

@@ -165,7 +165,8 @@ def compare_reports(
 
     sha_a = str((report_a.get("provenance") or {}).get("manifest_sha256", "") or "")
     sha_b = str((report_b.get("provenance") or {}).get("manifest_sha256", "") or "")
-    manifest_mismatch = bool((sha_a and sha_b and sha_a != sha_b) or n_only_a > 0 or n_only_b > 0)
+    sha_mismatch = bool((sha_a and sha_b and sha_a != sha_b) or (bool(sha_a) != bool(sha_b)))
+    manifest_mismatch = bool(sha_mismatch or n_only_a > 0 or n_only_b > 0)
     manifest_warning: str | None = None
     if manifest_mismatch:
         manifest_warning = (
@@ -350,7 +351,7 @@ def compare_reports(
             }
         )
 
-    # Split / page-set integrity checks (fail in strict/default mode)
+    # Split / page-set / manifest integrity checks (fail in strict/default mode)
     if strict and split_mismatch:
         regressions.append(
             {
@@ -362,6 +363,22 @@ def compare_reports(
                 "p_value": None,
                 "significant": True,
                 "reason": f"Split mismatch between reports ({split_a!r} vs {split_b!r})",
+            }
+        )
+    if strict and sha_mismatch:
+        regressions.append(
+            {
+                "scope": "integrity",
+                "key": "manifest_sha256_mismatch",
+                "score_a": None,
+                "score_b": None,
+                "delta": None,
+                "p_value": None,
+                "significant": True,
+                "reason": (
+                    f"Manifest SHA-256 mismatch between reports "
+                    f"({sha_a[:12] or 'none'} vs {sha_b[:12] or 'none'})"
+                ),
             }
         )
     if strict and (n_only_a > 0 or n_only_b > 0):

@@ -537,6 +537,12 @@ def validate_report(report: Mapping[str, Any]) -> list[str]:
     ):
         errors.append("report: system_name must be a non-empty string")
 
+    for sha_field in ("omr_northstar_git_sha", "sheet_music_converter_git_sha"):
+        if sha_field in report and report[sha_field] is not None:
+            sha_val = report[sha_field]
+            if not isinstance(sha_val, str) or not sha_val.strip():
+                errors.append(f"report: {sha_field} must be a non-empty string or null")
+
     # Layer 1
     l1 = report.get("layer1_headline")
     if isinstance(l1, Mapping):

@@ -640,6 +640,67 @@ class TestCERV03ParsersAndMetrics(unittest.TestCase):
         self.assertAlmostEqual(pm_unparseable.harm_bag_f1, 0.0)
         self.assertEqual(pm_unparseable.n_gt_harm, 4)
 
+    def test_per_staff_key_fifths_and_s_play_uses_pred_eff(self) -> None:
+        # Per-staff <key number="N"> tracking alongside part-wide <key>
+        per_staff_xml = _wrap_score(
+            '<part id="P1">'
+            '<measure number="1">'
+            '<attributes>'
+            '<divisions>4</divisions>'
+            '<staves>2</staves>'
+            '<key number="1"><fifths>2</fifths></key>'
+            '<key number="2"><fifths>-1</fifths></key>'
+            '<clef number="1"><sign>G</sign><line>2</line></clef>'
+            '<clef number="2"><sign>F</sign><line>4</line></clef>'
+            '</attributes>'
+            f'<note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><type>quarter</type><staff>1</staff></note>'
+            '<backup><duration>4</duration></backup>'
+            f'<note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><type>quarter</type><staff>2</staff></note>'
+            '</measure>'
+            '<measure number="2">'
+            '<attributes><key><fifths>0</fifths></key></attributes>'
+            f'<note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><type>quarter</type><staff>1</staff></note>'
+            '<backup><duration>4</duration></backup>'
+            f'<note><pitch><step>D</step><octave>3</octave></pitch><duration>4</duration><type>quarter</type><staff>2</staff></note>'
+            '</measure>'
+            '</part>'
+        )
+        parsed = parse_musicxml(per_staff_xml)
+        s1_m1, s1_m2, s2_m1, s2_m2 = parsed.measures
+        self.assertEqual(s1_m1.contexts[1].key_fifths, 2)
+        self.assertEqual(s2_m1.contexts[1].key_fifths, -1)
+        self.assertEqual(s1_m1.note_contexts[0].key_fifths, 2)
+        self.assertEqual(s2_m1.note_contexts[0].key_fifths, -1)
+        self.assertEqual(s1_m2.contexts[1].key_fifths, 0)
+        self.assertEqual(s2_m2.contexts[1].key_fifths, 0)
+
+        # s_play must score pred_eff (after pickup normalization / transposition alignment)
+        gt_pickup = _wrap_score(
+            '<part id="P1">'
+            '<measure number="0" implicit="yes">'
+            '<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>'
+            '<note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><type>quarter</type></note>'
+            '</measure>'
+            '<measure number="1">'
+            '<note><pitch><step>D</step><octave>5</octave></pitch><duration>16</duration><type>whole</type></note>'
+            '</measure>'
+            '</part>'
+        )
+        pred_padded = _wrap_score(
+            '<part id="P1">'
+            '<measure number="1">'
+            '<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>'
+            '<note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><type>quarter</type></note>'
+            '<note><rest/><duration>12</duration><type>half</type><dot/></note>'
+            '</measure>'
+            '<measure number="2">'
+            '<note><pitch><step>D</step><octave>5</octave></pitch><duration>16</duration><type>whole</type></note>'
+            '</measure>'
+            '</part>'
+        )
+        res_play = align_and_score_cer(parse_musicxml(pred_padded), parse_musicxml(gt_pickup))
+        self.assertAlmostEqual(res_play.s_play, 1.0, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

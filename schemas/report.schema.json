@@ -80,6 +80,8 @@
       ]
     },
     "system_name": { "type": "string", "minLength": 1 },
+    "omr_northstar_git_sha": { "type": ["string", "null"], "minLength": 1 },
+    "sheet_music_converter_git_sha": { "type": ["string", "null"], "minLength": 1 },
     "layer1_headline": {
       "type": "object",
       "additionalProperties": false,

@@ -362,6 +362,8 @@ class TestEvalDirAndDecontamCLI(unittest.TestCase):
             self.assertFalse(out_path.with_name(out_path.name + ".tmp").exists())
 
             rep = json.loads(out_path.read_text(encoding="utf-8"))
+            rep["omr_northstar_git_sha"] = "deadbeef"
+            rep["sheet_music_converter_git_sha"] = "cafebabe"
             self.assertEqual(validate_report(rep), [])
             self.assertEqual(rep["nc_gate"]["n_pages"], 1)
             self.assertTrue(rep["nc_gate"]["nc_pass"])
@@ -420,6 +422,118 @@ class TestEvalDirAndDecontamCLI(unittest.TestCase):
                 ]
             )
             self.assertEqual(rc_clean, 0)
+
+    def test_compare_reports_fails_on_manifest_sha256_mismatch_in_strict_mode(self) -> None:
+        rep_a = build_report(_make_music_pages(0.85), system_name="a", n_boot=20)
+        rep_b = build_report(_make_music_pages(0.90), system_name="b", n_boot=20)
+        rep_a["provenance"] = {"manifest_sha256": "a" * 64}
+        rep_b["provenance"] = {"manifest_sha256": "b" * 64}
+        diff_strict = compare_reports(rep_a, rep_b, n_perm=100, seed=42, strict=True)
+        self.assertFalse(diff_strict["passed"])
+        self.assertTrue(
+            any(
+                r["scope"] == "integrity" and r["key"] == "manifest_sha256_mismatch"
+                for r in diff_strict["regressions"]
+            ),
+            diff_strict["regressions"],
+        )
+        diff_relaxed = compare_reports(rep_a, rep_b, n_perm=100, seed=42, strict=False)
+        self.assertTrue(diff_relaxed["passed"])
+
+    def test_r2_git_sha_validation_and_one_sided_manifest_sha(self) -> None:
+        rep_a = build_report(_make_music_pages(0.85), system_name="a", n_boot=20)
+        rep_b = build_report(_make_music_pages(0.90), system_name="b", n_boot=20)
+
+        # Validate omr_northstar_git_sha and sheet_music_converter_git_sha
+        rep_bad = copy.deepcopy(rep_a)
+        rep_bad["omr_northstar_git_sha"] = "   "
+        rep_bad["sheet_music_converter_git_sha"] = 123
+        errs = validate_report(rep_bad)
+        self.assertTrue(any("omr_northstar_git_sha" in e for e in errs), errs)
+        self.assertTrue(any("sheet_music_converter_git_sha" in e for e in errs), errs)
+
+        rep_null = copy.deepcopy(rep_a)
+        rep_null["omr_northstar_git_sha"] = None
+        rep_null["sheet_music_converter_git_sha"] = None
+        self.assertEqual(validate_report(rep_null), [])
+
+        # One-sided manifest_sha256 must flag mismatch & fail strict compare
+        rep_a["provenance"] = {"manifest_sha256": "a" * 64}
+        diff_strict = compare_reports(rep_a, rep_b, n_perm=100, seed=42, strict=True)
+        self.assertFalse(diff_strict["passed"])
+        self.assertIsNotNone(diff_strict["manifest_warning"])
+        self.assertTrue(
+            any(
+                r["scope"] == "integrity" and r["key"] == "manifest_sha256_mismatch"
+                for r in diff_strict["regressions"]
+            ),
+            diff_strict["regressions"],
+        )
+
+    def test_r2_multistaff_pickup_and_part_wide_context_changes(self) -> None:
+        from omr_northstar.cer import align_and_score_cer, parse_musicxml
+
+        # 1. Multi-staff pickup where staff 1 has quarter pickup and staff 2 is empty
+        gt_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="0" implicit="yes">
+      <attributes>
+        <divisions>1</divisions><staves>2</staves>
+        <key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef number="1"><sign>G</sign><line>2</line></clef>
+        <clef number="2"><sign>F</sign><line>4</line></clef>
+      </attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+    </measure>
+    <measure number="1">
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <backup><duration>4</duration></backup>
+      <note><pitch><step>G</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff></note>
+    </measure>
+  </part>
+</score-partwise>"""
+        # Pred omits implicit="yes" on measure 0; staff 2 is still empty so must use shared g_part_act=1/4
+        pred_xml = gt_xml.replace(' implicit="yes"', '')
+        res = align_and_score_cer(parse_musicxml(pred_xml), parse_musicxml(gt_xml))
+        self.assertAlmostEqual(res.s_play, 1.0, places=6)
+
+        # 2. Mid-piece part-wide key/time after staff 1 diverged emits changes only for differing staves
+        diverged_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>1</divisions><staves>2</staves>
+        <key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef number="1"><sign>G</sign><line>2</line></clef>
+        <clef number="2"><sign>F</sign><line>4</line></clef>
+      </attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <backup><duration>4</duration></backup>
+      <note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff></note>
+    </measure>
+    <measure number="2">
+      <attributes><key number="1"><fifths>2</fifths></key></attributes>
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <backup><duration>4</duration></backup>
+      <note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff></note>
+    </measure>
+    <measure number="3">
+      <attributes><key><fifths>0</fifths></key></attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <backup><duration>4</duration></backup>
+      <note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff></note>
+    </measure>
+  </part>
+</score-partwise>"""
+        cer_sc = parse_musicxml(diverged_xml)
+        m3_s1 = [m for m in cer_sc.measures if m.part_id == "P1_s1" and m.index == 2][0]
+        m3_s2 = [m for m in cer_sc.measures if m.part_id == "P1_s2" and m.index == 2][0]
+        self.assertEqual([(c[2], c[3]) for c in m3_s1.context_changes], [("key", "0")])
+        self.assertEqual(m3_s2.context_changes, ())
 
 
 if __name__ == "__main__":
