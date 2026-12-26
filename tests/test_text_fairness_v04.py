@@ -951,6 +951,203 @@ class TestTextFairnessV04(unittest.TestCase):
         self.assertAlmostEqual(pm_lyric.s_expr_text, 1.0)
         self.assertAlmostEqual(pm_lyric.wfpp, 0.0)
 
+    def test_system_directions_staff_invariant_parameterized(self) -> None:
+        """Parameterized check across system words, metronome, rehearsal, nav, directive=yes, and local words."""
+        attrs_piano = (
+            "<attributes><divisions>1</divisions><staves>2</staves>"
+            "<time><beats>4</beats><beat-type>4</beat-type></time>"
+            '<clef number="1"><sign>G</sign><line>2</line></clef>'
+            '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>'
+        )
+        note_rh = "<note><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><type>whole</type><staff>1</staff></note>"
+        note_lh = "<note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><type>whole</type><staff>2</staff></note>"
+        part_list = (
+            "<part-list>"
+            '<score-part id="P1"><part-name>Soprano</part-name></score-part>'
+            '<score-part id="P2"><part-name>Piano</part-name></score-part>'
+            '<score-part id="P3"><part-name>Cello</part-name></score-part>'
+            "</part-list>"
+        )
+
+        system_cases = [
+            ("words_moderato", "<direction-type><words>Moderato</words></direction-type>", "text_words_f1"),
+            ("words_allegro", "<direction-type><words>Allegro ma non troppo</words></direction-type>", "text_words_f1"),
+            ("words_rit", "<direction-type><words>rit.</words></direction-type>", "text_words_f1"),
+            ("words_fine", "<direction-type><words>Fine</words></direction-type>", "text_words_f1"),
+            ("words_ds", "<direction-type><words>D.S. al Coda</words></direction-type>", "text_words_f1"),
+            ("words_german", "<direction-type><words>Mäßig bewegt</words></direction-type>", "text_words_f1"),
+            ("words_poco", "<direction-type><words>poco a poco</words></direction-type>", "text_words_f1"),
+            (
+                "metronome",
+                "<direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>108</per-minute></metronome></direction-type>",
+                "text_tempo_f1",
+            ),
+            ("rehearsal", "<direction-type><rehearsal>C</rehearsal></direction-type>", "text_rehearsal_f1"),
+            ("segno", "<direction-type><segno/></direction-type>", "text_words_f1"),
+            ("coda", "<direction-type><coda/></direction-type>", "text_words_f1"),
+        ]
+        for label, dt_xml, metric_attr in system_cases:
+            for target_loc, dir_extra in (("P2_s2", "<staff>2</staff>"), ("P3_s1", ""), ("dup_all", "")):
+                with self.subTest(label=label, target_loc=target_loc):
+                    p1_dir = f"<direction>{dt_xml}</direction>" if target_loc == "dup_all" else ""
+                    p2_dir = (
+                        f"<direction>{dt_xml}<staff>1</staff></direction><direction>{dt_xml}<staff>2</staff></direction>"
+                        if target_loc == "dup_all"
+                        else (f"<direction>{dt_xml}{dir_extra}</direction>" if target_loc == "P2_s2" else "")
+                    )
+                    p3_dir = f"<direction>{dt_xml}</direction>" if target_loc in ("P3_s1", "dup_all") else ""
+
+                    gt_xml = (
+                        '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0">'
+                        f"{part_list}"
+                        f'<part id="P1"><measure number="1">{_ATTRS_4_4}{p1_dir}{_NOTE_C4_WHOLE}</measure></part>'
+                        f'<part id="P2"><measure number="1">{attrs_piano}{p2_dir}{note_rh}<backup><duration>4</duration></backup>{note_lh}</measure></part>'
+                        f'<part id="P3"><measure number="1">{_ATTRS_4_4}{p3_dir}{_NOTE_C4_WHOLE}</measure></part>'
+                        "</score-partwise>"
+                    )
+                    pred_xml = (
+                        '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0">'
+                        f"{part_list}"
+                        f'<part id="P1"><measure number="1">{_ATTRS_4_4}<direction>{dt_xml}</direction>{_NOTE_C4_WHOLE}</measure></part>'
+                        f'<part id="P2"><measure number="1">{attrs_piano}{note_rh}<backup><duration>4</duration></backup>{note_lh}</measure></part>'
+                        f'<part id="P3"><measure number="1">{_ATTRS_4_4}{_NOTE_C4_WHOLE}</measure></part>'
+                        "</score-partwise>"
+                    )
+                    pm = score_musicxml_pair(pred_xml, gt_xml, page_id=f"sys_{label}_{target_loc}", work_id="w_sys", domain="CDR")
+                    self.assertAlmostEqual(getattr(pm, metric_attr), 1.0)
+                    self.assertAlmostEqual(pm.s_expr_text, 1.0)
+                    self.assertAlmostEqual(pm.wfpp, 0.0)
+
+        for local_word in ("pizz.", "arco", "legato", "stacc.", "sul G"):
+            with self.subTest(local_word=local_word):
+                gt_loc = (
+                    '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0">'
+                    f"{part_list}"
+                    f'<part id="P1"><measure number="1">{_ATTRS_4_4}{_NOTE_C4_WHOLE}</measure></part>'
+                    f'<part id="P2"><measure number="1">{attrs_piano}{note_rh}<backup><duration>4</duration></backup>{note_lh}</measure></part>'
+                    f'<part id="P3"><measure number="1">{_ATTRS_4_4}<direction><direction-type><words>{local_word}</words></direction-type></direction>{_NOTE_C4_WHOLE}</measure></part>'
+                    "</score-partwise>"
+                )
+                pred_wrong_part = (
+                    '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0">'
+                    f"{part_list}"
+                    f'<part id="P1"><measure number="1">{_ATTRS_4_4}<direction><direction-type><words>{local_word}</words></direction-type></direction>{_NOTE_C4_WHOLE}</measure></part>'
+                    f'<part id="P2"><measure number="1">{attrs_piano}{note_rh}<backup><duration>4</duration></backup>{note_lh}</measure></part>'
+                    f'<part id="P3"><measure number="1">{_ATTRS_4_4}{_NOTE_C4_WHOLE}</measure></part>'
+                    "</score-partwise>"
+                )
+                pm_loc = score_musicxml_pair(pred_wrong_part, gt_loc, page_id=f"loc_{local_word}", work_id="w_loc", domain="CDR")
+                self.assertAlmostEqual(pm_loc.text_words_f1, 0.0)
+
+    def test_junk_words_filtering_parameterized(self) -> None:
+        """Parameterized audit of junk <words> removal vs genuine musical text retention."""
+        junk_cases = [
+            ("347", "1", 0),
+            ("13", "1", 0),
+            ("999", "4", 0),
+            ("12", "12", 0),
+            ("2", "2", 0),
+            ("p. 4", "1", 0),
+            ("Page 2", "1", 0),
+            ("m. 14", "14", 0),
+            ("meas. 8", "8", 0),
+            ("\u26a0", "1", 0),
+            ("\u26a0\ufe0f", "1", 0),
+            ("\U0001f6a8", "1", 0),
+            ("\U0001f4dd", "1", 0),
+            ("TODO: fix beaming", "1", 0),
+            ("FIXME", "1", 0),
+            ("XXX", "1", 0),
+            ("Staff Text", "1", 0),
+            ("System Text", "1", 0),
+            ("Untitled Score", "1", 0),
+        ]
+        for text, m_num, offset in junk_cases:
+            with self.subTest(kind="junk", text=text, m_num=m_num, offset=offset):
+                off_xml = f"<offset>{offset}</offset>" if offset else ""
+                gt_xml = _wrap_score(
+                    f'<measure number="{m_num}">{_ATTRS_4_4}'
+                    f"<direction><direction-type><words>{text}</words></direction-type>{off_xml}</direction>"
+                    f"{_NOTE_C4_WHOLE}</measure>"
+                )
+                pred_xml = _wrap_score(f'<measure number="{m_num}">{_ATTRS_4_4}{_NOTE_C4_WHOLE}</measure>')
+                parsed = parse_musicxml(gt_xml)
+                self.assertEqual(parsed.measures[0].directions, ())
+                pm = score_musicxml_pair(pred_xml, gt_xml, page_id="junk_p", work_id="w_j", domain="CDR")
+                self.assertIsNone(pm.text_words_f1)
+                self.assertEqual(pm.n_gt_text, 0)
+                self.assertAlmostEqual(pm.s_expr_text, 1.0)
+
+        keep_cases = [
+            ("12x Funk", "1", 0),
+            ("2nd time", "1", 0),
+            ("8va", "1", 0),
+            ("1.", "1", 0),
+            ("a 2", "1", 0),
+            ("1", "1", 0),
+            ("2", "2", 1),
+            ("Fine", "1", 0),
+            ("Moderato", "1", 0),
+        ]
+        for text, m_num, offset in keep_cases:
+            with self.subTest(kind="keep", text=text, m_num=m_num, offset=offset):
+                off_xml = f"<offset>{offset}</offset>" if offset else ""
+                xml = _wrap_score(
+                    f'<measure number="{m_num}">{_ATTRS_4_4}'
+                    f"<direction><direction-type><words>{text}</words></direction-type>{off_xml}</direction>"
+                    f"{_NOTE_C4_WHOLE}</measure>"
+                )
+                parsed = parse_musicxml(xml)
+                self.assertEqual(len(parsed.measures[0].directions), 1)
+                pm = score_musicxml_pair(xml, xml, page_id="keep_p", work_id="w_k", domain="CDR")
+                self.assertAlmostEqual(pm.text_words_f1, 1.0)
+
+    def test_hyphen_whitespace_normalization_parameterized(self) -> None:
+        """Parameterized audit of hyphen-whitespace cleanup across dashes, words, and lyrics."""
+        clean_cases = [
+            ("krö -", "krö-"),
+            ("schild -", "schild-"),
+            ("- le", "-le"),
+            ("- a -", "-a-"),
+            ("krö -nen", "krö-nen"),
+            ("krö- nen", "krö-nen"),
+            ("a - b", "a - b"),
+            ("a - b -", "a - b-"),
+            ("Krö \u2013", "Krö-"),
+            ("a \u2014 b", "a - b"),
+        ]
+        for raw, expected in clean_cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(_clean_music_text(raw), expected)
+
+        for gt_txt, pred_txt in (("krö -", "krö-"), ("e -le", "e-le"), ("e- le", "e-le"), ("- le -", "-le-"), ("a \u2013 b", "a - b"), ("e - le", "e - le")):
+            with self.subTest(words_pair=(gt_txt, pred_txt)):
+                gt_w = _wrap_score(
+                    f'<measure number="1">{_ATTRS_4_4}'
+                    f"<direction><direction-type><words>{gt_txt}</words></direction-type></direction>"
+                    f"{_NOTE_C4_WHOLE}</measure>"
+                )
+                pred_w = _wrap_score(
+                    f'<measure number="1">{_ATTRS_4_4}'
+                    f"<direction><direction-type><words>{pred_txt}</words></direction-type></direction>"
+                    f"{_NOTE_C4_WHOLE}</measure>"
+                )
+                pm_w = score_musicxml_pair(pred_w, gt_w, page_id="hw_p", work_id="w_hw", domain="CDR")
+                self.assertAlmostEqual(pm_w.text_words_f1, 1.0)
+
+                gt_l = _wrap_score(
+                    f'<measure number="1">{_ATTRS_4_4}'
+                    "<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type>"
+                    f'<lyric number="1"><text>{gt_txt}</text></lyric></note></measure>'
+                )
+                pred_l = _wrap_score(
+                    f'<measure number="1">{_ATTRS_4_4}'
+                    "<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type>"
+                    f'<lyric number="1"><text>{pred_txt}</text></lyric></note></measure>'
+                )
+                pm_l = score_musicxml_pair(pred_l, gt_l, page_id="hl_p", work_id="w_hl", domain="CDR")
+                self.assertAlmostEqual(pm_l.text_lyric_f1, 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
