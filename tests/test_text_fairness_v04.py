@@ -666,6 +666,218 @@ class TestTextFairnessV04(unittest.TestCase):
         schema = json.loads((REPO_ROOT / "schemas" / "report.schema.json").read_text(encoding="utf-8"))
         jsonschema.Draft202012Validator(schema).validate(rep)
 
+    def test_system_tempo_and_directions_staff_invariant_across_parts(self) -> None:
+        """System-level directions (Moderato, metronome, rehearsal, navigation, directive=yes)
+        attached to lower staves/parts in GT match top-staff predictions 1.0."""
+        attrs_piano = (
+            "<attributes><divisions>1</divisions><staves>2</staves>"
+            "<time><beats>4</beats><beat-type>4</beat-type></time>"
+            "<clef number=\"1\"><sign>G</sign><line>2</line></clef>"
+            "<clef number=\"2\"><sign>F</sign><line>4</line></clef></attributes>"
+        )
+        note_rh = (
+            "<note><pitch><step>E</step><octave>4</octave></pitch>"
+            "<duration>4</duration><type>whole</type><staff>1</staff></note>"
+        )
+        note_lh = (
+            "<note><pitch><step>C</step><octave>3</octave></pitch>"
+            "<duration>4</duration><type>whole</type><staff>2</staff></note>"
+        )
+        part_list = (
+            '<part-list>'
+            '<score-part id="P1"><part-name>Soprano</part-name></score-part>'
+            '<score-part id="P2"><part-name>Piano</part-name></score-part>'
+            '</part-list>'
+        )
+        # GT attaches Moderato, metronome, rehearsal, segno, and directive="yes" custom text onto Piano RH/LH (P2),
+        # mirroring aloha-oe where Moderato sits on Piano RH while Soprano (P1) is the top staff.
+        gt_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0">'
+            f"{part_list}"
+            '<part id="P1">'
+            f'<measure number="1">{_ATTRS_4_4}{_NOTE_C4_WHOLE}</measure>'
+            f'<measure number="2">{_NOTE_C4_WHOLE}</measure>'
+            "</part>"
+            '<part id="P2">'
+            f'<measure number="1">{attrs_piano}'
+            '<direction><direction-type><words>Moderato</words></direction-type><staff>1</staff></direction>'
+            '<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>96</per-minute></metronome></direction-type><staff>1</staff></direction>'
+            '<direction directive="yes"><direction-type><words>con moto</words></direction-type><staff>2</staff></direction>'
+            f"{note_rh}<backup><duration>4</duration></backup>{note_lh}</measure>"
+            '<measure number="2">'
+            '<direction><direction-type><rehearsal>B</rehearsal></direction-type><staff>1</staff></direction>'
+            '<direction><direction-type><segno/></direction-type><staff>1</staff></direction>'
+            '<direction><direction-type><words>Fine</words></direction-type><staff>2</staff></direction>'
+            f"{note_rh}<backup><duration>4</duration></backup>{note_lh}</measure>"
+            "</part></score-partwise>"
+        )
+        # Pred emits all system-level directions on top staff (P1 Soprano) following standard MuseScore convention.
+        pred_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0">'
+            f"{part_list}"
+            '<part id="P1">'
+            f'<measure number="1">{_ATTRS_4_4}'
+            '<direction><direction-type><words>Moderato</words></direction-type></direction>'
+            '<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>96</per-minute></metronome></direction-type></direction>'
+            '<direction directive="yes"><direction-type><words>con moto</words></direction-type></direction>'
+            f"{_NOTE_C4_WHOLE}</measure>"
+            '<measure number="2">'
+            '<direction><direction-type><rehearsal>B</rehearsal></direction-type></direction>'
+            '<direction><direction-type><segno/></direction-type></direction>'
+            '<direction><direction-type><words>Fine</words></direction-type></direction>'
+            f"{_NOTE_C4_WHOLE}</measure>"
+            "</part>"
+            '<part id="P2">'
+            f'<measure number="1">{attrs_piano}{note_rh}<backup><duration>4</duration></backup>{note_lh}</measure>'
+            f'<measure number="2">{note_rh}<backup><duration>4</duration></backup>{note_lh}</measure>'
+            "</part></score-partwise>"
+        )
+        pm = score_musicxml_pair(pred_xml, gt_xml, page_id="aloha_parity", work_id="w_aloha", domain="CDR")
+        self.assertAlmostEqual(pm.text_words_f1, 1.0)
+        self.assertAlmostEqual(pm.text_tempo_f1, 1.0)
+        self.assertAlmostEqual(pm.text_rehearsal_f1, 1.0)
+        self.assertAlmostEqual(pm.s_expr_text, 1.0)
+        self.assertAlmostEqual(pm.wfpp, 0.0)
+
+        # Duplicated system tempo/metronome across parts in GT (like weber-concertino) vs single top-staff Pred -> 1.0
+        gt_dup_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0">'
+            f"{part_list}"
+            '<part id="P1">'
+            f'<measure number="1">{_ATTRS_4_4}'
+            '<direction><direction-type><words>Adagio ma non troppo</words></direction-type></direction>'
+            '<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>60</per-minute></metronome></direction-type></direction>'
+            f"{_NOTE_C4_WHOLE}</measure></part>"
+            '<part id="P2">'
+            f'<measure number="1">{attrs_piano}'
+            '<direction><direction-type><words>Adagio ma non troppo</words></direction-type><staff>1</staff></direction>'
+            '<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>60</per-minute></metronome></direction-type><staff>1</staff></direction>'
+            '<direction><direction-type><words>Adagio ma non troppo</words></direction-type><staff>2</staff></direction>'
+            f"{note_rh}<backup><duration>4</duration></backup>{note_lh}</measure></part>"
+            "</score-partwise>"
+        )
+        pred_single_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0">'
+            f"{part_list}"
+            '<part id="P1">'
+            f'<measure number="1">{_ATTRS_4_4}'
+            '<direction><direction-type><words>Adagio ma non troppo</words></direction-type></direction>'
+            '<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>60</per-minute></metronome></direction-type></direction>'
+            f"{_NOTE_C4_WHOLE}</measure></part>"
+            '<part id="P2">'
+            f'<measure number="1">{attrs_piano}{note_rh}<backup><duration>4</duration></backup>{note_lh}</measure></part>'
+            "</score-partwise>"
+        )
+        pm_dup = score_musicxml_pair(pred_single_xml, gt_dup_xml, page_id="weber_dup", work_id="w_dup", domain="CDR")
+        self.assertAlmostEqual(pm_dup.text_words_f1, 1.0)
+        self.assertAlmostEqual(pm_dup.text_tempo_f1, 1.0)
+        self.assertAlmostEqual(pm_dup.s_expr_text, 1.0)
+        self.assertAlmostEqual(pm_dup.wfpp, 0.0)
+
+    def test_per_staff_local_expressions_remain_part_specific(self) -> None:
+        """Per-staff playing instructions (pizz., arco, legato) must match only on their target part/staff."""
+        part_list = (
+            '<part-list>'
+            '<score-part id="P1"><part-name>Violin</part-name></score-part>'
+            '<score-part id="P2"><part-name>Cello</part-name></score-part>'
+            '</part-list>'
+        )
+        note_e4 = (
+            "<note><pitch><step>E</step><octave>4</octave></pitch>"
+            "<duration>4</duration><type>whole</type></note>"
+        )
+        gt_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0">'
+            f"{part_list}"
+            f'<part id="P1"><measure number="1">{_ATTRS_4_4}'
+            '<direction><direction-type><words>arco</words></direction-type></direction>'
+            f"{_NOTE_C4_WHOLE}</measure></part>"
+            f'<part id="P2"><measure number="1">{_ATTRS_4_4}'
+            '<direction><direction-type><words>pizz.</words></direction-type></direction>'
+            '<direction><direction-type><words>legato</words></direction-type></direction>'
+            f"{note_e4}</measure></part>"
+            "</score-partwise>"
+        )
+        # Exact part assignment -> 1.0
+        pm_ok = score_musicxml_pair(gt_xml, gt_xml, page_id="local_ok", work_id="w_loc", domain="CDR")
+        self.assertAlmostEqual(pm_ok.text_words_f1, 1.0)
+
+        # Swapped part assignment (arco on Cello, pizz./legato on Violin) -> 0.0
+        pred_swapped_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0">'
+            f"{part_list}"
+            f'<part id="P1"><measure number="1">{_ATTRS_4_4}'
+            '<direction><direction-type><words>pizz.</words></direction-type></direction>'
+            '<direction><direction-type><words>legato</words></direction-type></direction>'
+            f"{_NOTE_C4_WHOLE}</measure></part>"
+            f'<part id="P2"><measure number="1">{_ATTRS_4_4}'
+            '<direction><direction-type><words>arco</words></direction-type></direction>'
+            f"{note_e4}</measure></part>"
+            "</score-partwise>"
+        )
+        pm_swap = score_musicxml_pair(pred_swapped_xml, gt_xml, page_id="local_swap", work_id="w_loc", domain="CDR")
+        self.assertAlmostEqual(pm_swap.text_words_f1, 0.0)
+
+    def test_junk_words_filtered_symmetrically_preserving_musical_text(self) -> None:
+        """Bare bar numbers, warning/editor emojis, TODO/FIXME, and editor placeholders
+        are filtered cleanly in both GT and Pred, while valid musical text is preserved."""
+        # GT with tons-of-funk style bar numbers (347 at m1, 348 at m4), matching bar number 12 at m12,
+        # warning/editor emojis, TODO/FIXME, MuseScore placeholders, plus one real word "12x Funk" & beat count "1".."4"
+        gt_junk_xml = _wrap_score(
+            f'<measure number="1">{_ATTRS_4_4}'
+            '<direction><direction-type><words>347</words></direction-type></direction>'
+            '<direction><direction-type><words>\u26a0</words></direction-type></direction>'
+            '<direction><direction-type><words>\U0001f6a8</words></direction-type></direction>'
+            '<direction><direction-type><words>TODO: fix beaming</words></direction-type></direction>'
+            '<direction><direction-type><words>FIXME</words></direction-type></direction>'
+            '<direction><direction-type><words>Staff Text</words></direction-type></direction>'
+            '<direction><direction-type><words>Page 2</words></direction-type></direction>'
+            '<direction><direction-type><words>12x Funk</words></direction-type></direction>'
+            f"{_NOTE_C4_WHOLE}</measure>"
+            '<measure number="12">'
+            '<direction><direction-type><words>12</words></direction-type></direction>'
+            '<direction><direction-type><words>1</words></direction-type></direction>'
+            '<direction><direction-type><words>348</words></direction-type><offset>1</offset></direction>'
+            '<direction><direction-type><words>2</words></direction-type><offset>1</offset></direction>'
+            f"{_NOTE_C4_WHOLE}</measure>"
+        )
+        parsed_gt = parse_musicxml(gt_junk_xml)
+        m1_vals = [d.value for d in parsed_gt.measures[0].directions]
+        m12_vals = [d.value for d in parsed_gt.measures[1].directions]
+        self.assertEqual(m1_vals, ["12x Funk"])
+        # Beat-count digits "1", "2" are preserved, while matching bar number "12" (at onset 0) and "348" are filtered
+        self.assertEqual(m12_vals, ["1", "2"])
+
+        # Clean prediction omitting all junk and emitting only "12x Funk" + "1", "2" scores 1.0!
+        pred_clean_xml = _wrap_score(
+            f'<measure number="1">{_ATTRS_4_4}'
+            '<direction><direction-type><words>12x Funk</words></direction-type></direction>'
+            f"{_NOTE_C4_WHOLE}</measure>"
+            '<measure number="12">'
+            '<direction><direction-type><words>1</words></direction-type></direction>'
+            '<direction><direction-type><words>2</words></direction-type><offset>1</offset></direction>'
+            f"{_NOTE_C4_WHOLE}</measure>"
+        )
+        pm = score_musicxml_pair(pred_clean_xml, gt_junk_xml, page_id="junk_clean", work_id="w_junk", domain="CDR")
+        self.assertAlmostEqual(pm.text_words_f1, 1.0)
+        self.assertAlmostEqual(pm.s_expr_text, 1.0)
+        self.assertAlmostEqual(pm.wfpp, 0.0)
+
+        # GT containing ONLY junk (<words>⚠</words> and <words>347</words>) yields text_words_f1=None and n_gt_text=0
+        gt_only_junk_xml = _wrap_score(
+            f'<measure number="347">{_ATTRS_4_4}'
+            '<direction><direction-type><words>347</words></direction-type></direction>'
+            '<direction><direction-type><words>\u26a0</words></direction-type></direction>'
+            f"{_NOTE_C4_WHOLE}</measure>"
+        )
+        pred_no_words_xml = _wrap_score(f'<measure number="347">{_ATTRS_4_4}{_NOTE_C4_WHOLE}</measure>')
+        pm_only_junk = score_musicxml_pair(
+            pred_no_words_xml, gt_only_junk_xml, page_id="only_junk", work_id="w_junk", domain="CDR"
+        )
+        self.assertIsNone(pm_only_junk.text_words_f1)
+        self.assertEqual(pm_only_junk.n_gt_text, 0)
+        self.assertAlmostEqual(pm_only_junk.s_expr_text, 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

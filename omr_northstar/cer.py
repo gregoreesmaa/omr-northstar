@@ -253,7 +253,42 @@ def _base_part_id(part_id: str) -> str:
     return part_id
 
 
-_WARN_AND_PUA_RE = re.compile(r"\u26a0[\ufe0e\ufe0f]?|[\ue000-\uf8ff]")
+_WARN_AND_PUA_RE = re.compile(
+    r"[\u2600-\u2668\u2670-\u27bf\U0001f300-\U0001faff\ue000-\uf8ff\U000f0000-\U0010ffff][\ufe0e\ufe0f]?"
+    r"|[\ufe0e\ufe0f]"
+)
+_BARE_INT_RE = re.compile(r"\d+")
+_BAR_OR_PAGE_NUM_WORDS_RE = re.compile(
+    r"(?:p\.?|pg\.?|page|m\.?|bar|meas\.?)\s*\d+",
+    re.IGNORECASE,
+)
+_TODO_JUNK_WORDS_RE = re.compile(
+    r"(?:todo|fixme|xxx|hack|tbd|wip)(?:[:!\-\s].*)?",
+    re.IGNORECASE,
+)
+_EDITOR_PLACEHOLDER_WORDS_RE = re.compile(
+    r"(?:staff\s+text|system\s+text|expression\s+text|tempo\s+text|rehearsal\s+mark|"
+    r"enter\s+text|type\s+text|click\s+to\s+edit|placeholder|untitled(?:\s+score)?)",
+    re.IGNORECASE,
+)
+_SYSTEM_WORDS_RE = re.compile(
+    r"\b(?:"
+    r"allegro|allegretto|andante|andantino|adagio|adagietto|largo|larghetto|lento|"
+    r"moderato|modere|modéré|presto|prestissimo|vivace|vivo|grave|maestoso|sostenuto|"
+    r"tranquillo|mosso|tempo|rubato|rit|ritard|ritardando|riten|ritenuto|"
+    r"rall|rallentando|accel|accelerando|stringendo|allargando|allarg|calando|"
+    r"morendo|smorzando|perdendosi|slargando|slentando|affrettando|"
+    r"fine|coda|segno|da\s+capo|dal\s+segno|d\.?\s*c|d\.?\s*s|al\s+fine|al\s+coda|to\s+coda|"
+    r"trio|intermezzo|prelude|prélude|recit|recitativ|arie|aria|cadenza|attacca|scherzo|"
+    r"massig|mäßig|mässig|langsam|schnell|lebhaft|bewegt|ruhig|gemächlich|gemachlich|"
+    r"lent|mouvt|mouvement|retenu|cédez|cedez|en\s+animant|en\s+serrant|animé|anime|"
+    r"giusto|agitato|grazioso|swing|bossa|comping|marsch|march|walzer|waltz"
+    r")\b",
+    re.IGNORECASE,
+)
+_SYSTEM_WORDS_EXACT: frozenset[str] = frozenset(
+    {"poco a poco", "molto", "i.", "ii.", "iii.", "iv.", "v.", "vi."}
+)
 _WORDS_ABBREV_DOT_RE = re.compile(
     r"\b(rit|cresc|dim|accel|pizz|stacc|leg|espr|marc|dol|rall|ten|sim)\.(?=\s|$)"
 )
@@ -302,6 +337,49 @@ def _norm_text_for_cer(s: str, *, is_words: bool = False) -> str:
     if is_words and t:
         t = _WORDS_ABBREV_DOT_RE.sub(r"\1", t)
     return t
+
+
+def _is_junk_words_text(
+    text: str,
+    measure_number: str = "",
+    onset: Fraction = _FRAC_ZERO,
+) -> bool:
+    """Return True for non-musical <words> junk (bar/page numbers, TODO/FIXME, placeholders)."""
+    s = text.strip()
+    if not s:
+        return True
+    if _TODO_JUNK_WORDS_RE.fullmatch(s) or _EDITOR_PLACEHOLDER_WORDS_RE.fullmatch(s):
+        return True
+    if _BAR_OR_PAGE_NUM_WORDS_RE.fullmatch(s):
+        return True
+    if _BARE_INT_RE.fullmatch(s):
+        val = int(s)
+        if val >= 13:
+            return True
+        if onset == _FRAC_ZERO and val >= 2:
+            m_clean = measure_number.strip()
+            if _BARE_INT_RE.fullmatch(m_clean) and val == int(m_clean):
+                return True
+    return False
+
+
+def _is_system_words_text(text: str) -> bool:
+    """Return True when a <words> direction is a system-level tempo/navigation/section mark."""
+    norm = _norm_text_for_cer(text, is_words=True)
+    if not norm:
+        return False
+    if norm in _SYSTEM_WORDS_EXACT:
+        return True
+    return bool(_SYSTEM_WORDS_RE.search(norm))
+
+
+def _is_system_direction(d: "CERDirection") -> bool:
+    """Return True when a CERDirection is system-level (staff-invariant across parts)."""
+    if d.is_system or d.kind in ("tempo", "rehearsal"):
+        return True
+    if d.kind == "words":
+        return _is_system_words_text(d.value)
+    return False
 
 
 def _levenshtein(a: str, b: str) -> int:
@@ -608,6 +686,7 @@ class CERDirection:
     staff: int
     onset: Fraction
     end_onset: Fraction | None = None
+    is_system: bool = False
 
 
 @dataclass(frozen=True)
@@ -910,15 +989,7 @@ def _split_multistaff_part(
                         )
 
             s_dirs = tuple(
-                d
-                if d.staff == 1
-                else CERDirection(
-                    kind=d.kind,
-                    value=d.value,
-                    staff=1,
-                    onset=d.onset,
-                    end_onset=d.end_onset,
-                )
+                d if d.staff == 1 else replace(d, staff=1)
                 for d in m.directions
                 if d.staff == s
             )
@@ -1505,7 +1576,13 @@ def parse_musicxml(xml_str: str) -> CERScore:
                         bl_tag = _local_tag(bl_sub.tag)
                         if bl_tag in ("coda", "segno") and not _is_print_object_no(bl_sub):
                             directions.append(
-                                CERDirection("words", bl_tag, 1, _snap_rational(cursor))
+                                CERDirection(
+                                    "words",
+                                    bl_tag,
+                                    1,
+                                    _snap_rational(cursor),
+                                    is_system=True,
+                                )
                             )
                     if rep_el is not None:
                         direction = rep_el.attrib.get("direction", "").lower()
@@ -1522,6 +1599,7 @@ def parse_musicxml(xml_str: str) -> CERScore:
                             barline_right = mapped_style
 
                 elif tag == "direction":
+                    dir_is_system = child.attrib.get("directive", "no").strip().lower() == "yes"
                     dir_staff = _validate_staff_number(
                         _parse_int(_child_text(child, "staff", "1"), 1), "direction staff"
                     )
@@ -1542,9 +1620,15 @@ def parse_musicxml(xml_str: str) -> CERScore:
                             return
                         joined = _clean_music_text(" ".join(w for w in words_buf if w))
                         words_buf.clear()
-                        if joined:
+                        if joined and not _is_junk_words_text(joined, m_num_s, dir_onset):
                             directions.append(
-                                CERDirection("words", joined, dir_staff, dir_onset)
+                                CERDirection(
+                                    "words",
+                                    joined,
+                                    dir_staff,
+                                    dir_onset,
+                                    is_system=dir_is_system or _is_system_words_text(joined),
+                                )
                             )
 
                     for dt in _iter_children(child, "direction-type"):
@@ -1641,13 +1725,17 @@ def parse_musicxml(xml_str: str) -> CERScore:
                                     if pm_raw:
                                         t_val = f"{lhs}={pm_raw}" if lhs else pm_raw
                                         directions.append(
-                                            CERDirection("tempo", t_val, dir_staff, dir_onset)
+                                            CERDirection(
+                                                "tempo", t_val, dir_staff, dir_onset, is_system=True
+                                            )
                                         )
                                     elif len(sides) >= 2:
                                         rhs = "+".join(sides[1])
                                         t_val = f"{lhs}={rhs}" if lhs else rhs
                                         directions.append(
-                                            CERDirection("tempo", t_val, dir_staff, dir_onset)
+                                            CERDirection(
+                                                "tempo", t_val, dir_staff, dir_onset, is_system=True
+                                            )
                                         )
                             elif dt_tag == "rehearsal":
                                 if not _is_print_object_no(dt_child):
@@ -1659,19 +1747,33 @@ def parse_musicxml(xml_str: str) -> CERScore:
                                         r_txt = r_txt[1:-1].strip()
                                     if r_txt:
                                         directions.append(
-                                            CERDirection("rehearsal", r_txt, dir_staff, dir_onset)
+                                            CERDirection(
+                                                "rehearsal",
+                                                r_txt,
+                                                dir_staff,
+                                                dir_onset,
+                                                is_system=True,
+                                            )
                                         )
                             elif dt_tag == "other-direction":
                                 if not _is_print_object_no(dt_child):
                                     od_txt = _clean_music_text("".join(dt_child.itertext()))
-                                    if od_txt:
+                                    if od_txt and not _is_junk_words_text(od_txt, m_num_s, dir_onset):
                                         directions.append(
-                                            CERDirection("words", od_txt, dir_staff, dir_onset)
+                                            CERDirection(
+                                                "words",
+                                                od_txt,
+                                                dir_staff,
+                                                dir_onset,
+                                                is_system=dir_is_system or _is_system_words_text(od_txt),
+                                            )
                                         )
                             elif dt_tag in ("coda", "segno"):
                                 if not _is_print_object_no(dt_child):
                                     directions.append(
-                                        CERDirection("words", dt_tag, dir_staff, dir_onset)
+                                        CERDirection(
+                                            "words", dt_tag, dir_staff, dir_onset, is_system=True
+                                        )
                                     )
                             elif dt_tag == "pedal":
                                 if not _is_print_object_no(dt_child):
@@ -3649,6 +3751,41 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     total_transcribe = 0.0
     gt_measure_matched_notes: dict[int, int] = {}
 
+    # System-level direction buckets keyed by system-measure slot ("sys", gt_idx) or ("pred_only", mp_idx)
+    sys_p_wrd: dict[tuple[str, int], list[tuple[int, Fraction, str]]] = defaultdict(list)
+    sys_g_wrd: dict[tuple[str, int], list[tuple[int, Fraction, str]]] = defaultdict(list)
+    sys_p_reh: dict[tuple[str, int], list[tuple[int, Fraction, str]]] = defaultdict(list)
+    sys_g_reh: dict[tuple[str, int], list[tuple[int, Fraction, str]]] = defaultdict(list)
+    sys_p_tmp: dict[tuple[str, int], dict[Hashable, int]] = defaultdict(dict)
+    sys_g_tmp: dict[tuple[str, int], dict[Hashable, int]] = defaultdict(dict)
+    sys_p_seen: dict[tuple[str, int], set[tuple[str, str, Fraction | None]]] = defaultdict(set)
+    sys_g_seen: dict[tuple[str, int], set[tuple[str, str, Fraction | None]]] = defaultdict(set)
+    sys_matched_slots: set[tuple[str, int]] = set()
+
+    def _record_sys_dir(slot: tuple[str, int], d: CERDirection, *, is_pred: bool) -> None:
+        seen = sys_p_seen[slot] if is_pred else sys_g_seen[slot]
+        if d.kind == "words":
+            norm = _norm_text_for_cer(d.value, is_words=True)
+            dk: tuple[str, str, Fraction | None] = ("words", norm, d.onset)
+            if dk not in seen:
+                seen.add(dk)
+                target = sys_p_wrd[slot] if is_pred else sys_g_wrd[slot]
+                target.append((1, d.onset, norm))
+        elif d.kind == "rehearsal":
+            norm = _norm_text_for_cer(d.value, is_words=False)
+            dk = ("rehearsal", norm, d.onset)
+            if dk not in seen:
+                seen.add(dk)
+                target = sys_p_reh[slot] if is_pred else sys_g_reh[slot]
+                target.append((1, d.onset, norm))
+        elif d.kind == "tempo":
+            norm = _norm_text_for_cer(d.value, is_words=False)
+            dk = ("tempo", norm, None)
+            if dk not in seen:
+                seen.add(dk)
+                tmp_map = sys_p_tmp[slot] if is_pred else sys_g_tmp[slot]
+                tmp_map[norm] = 1
+
     # Layer 3 raw error-bucket accumulators
     err_layout = 0.0
     err_pitch = 0.0
@@ -3667,11 +3804,16 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             v_m, t_m = _measure_bsvr_counts(mp, None)
             bsvr_valid += v_m
             bsvr_total += t_m
+            n_local_dirs = sum(
+                1
+                for d in mp.directions
+                if not (_is_system_direction(d) and d.kind in ("tempo", "rehearsal", "words"))
+            )
             extra_edit = (
                 5.0
                 + 2.5 * len(mp.notes)
                 + 1.0 * len(mp.rests)
-                + 0.5 * (len(mp.directions) + sum(len(n.lyrics) for n in mp.notes))
+                + 0.5 * (n_local_dirs + sum(len(n.lyrics) for n in mp.notes))
             )
             total_wfpp += extra_edit
             err_halluc += 1.0 + len(mp.notes) + len(mp.rests)
@@ -3686,8 +3828,12 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             n_p_lyr_extra = sum(len(n.lyrics) for n in mp.notes)
             text_sub_counts["lyric"][1] += n_p_lyr_extra
             expr_counts["text"][1] += n_p_lyr_extra
+            p_slot = ("sys", mp.index) if mp.part_id not in part_match_map else ("pred_only", mp.index)
             for d in mp.directions:
-                if d.kind in ("harmony", "tempo", "rehearsal", "words"):
+                if _is_system_direction(d) and d.kind in ("tempo", "rehearsal", "words"):
+                    _record_sys_dir(p_slot, d, is_pred=True)
+                    continue
+                if d.kind in ("harmony", "words"):
                     text_sub_counts[d.kind][1] += 1
                     expr_counts["text"][1] += 1
                 if d.kind == "harmony":
@@ -3725,8 +3871,12 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             n_g_lyr_miss = sum(len(n.lyrics) for n in mg.notes)
             text_sub_counts["lyric"][2] += n_g_lyr_miss
             expr_counts["text"][2] += n_g_lyr_miss
+            g_slot = ("sys", mg.index)
             for d in mg.directions:
-                if d.kind in ("harmony", "tempo", "rehearsal", "words"):
+                if _is_system_direction(d) and d.kind in ("tempo", "rehearsal", "words"):
+                    _record_sys_dir(g_slot, d, is_pred=False)
+                    continue
+                if d.kind in ("harmony", "words"):
                     text_sub_counts[d.kind][2] += 1
                     expr_counts["text"][2] += 1
                 if d.kind == "harmony":
@@ -4038,21 +4188,16 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             for syl in n.lyrics
         ]
         p_wrd: list[tuple[int, Fraction, str]] = []
-        p_reh: list[tuple[int, Fraction, str]] = []
-        c_p_tmp: dict[Hashable, int] = {}
-        n_p_tmp = 0
         c_p_harm_exact: dict[Hashable, int] = {}
         c_p_harm_bar: dict[Hashable, int] = {}
         n_p_harm_m = 0
+        sys_slot = ("sys", mg.index)
+        sys_matched_slots.add(sys_slot)
         for d in mp.directions:
-            if d.kind == "words":
+            if _is_system_direction(d) and d.kind in ("tempo", "rehearsal", "words"):
+                _record_sys_dir(sys_slot, d, is_pred=True)
+            elif d.kind == "words":
                 p_wrd.append((d.staff, d.onset, _norm_text_for_cer(d.value, is_words=True)))
-            elif d.kind == "rehearsal":
-                p_reh.append((d.staff, d.onset, _norm_text_for_cer(d.value, is_words=False)))
-            elif d.kind == "tempo":
-                tk = (d.staff, _norm_text_for_cer(d.value, is_words=False))
-                c_p_tmp[tk] = c_p_tmp.get(tk, 0) + 1
-                n_p_tmp += 1
             elif d.kind == "harmony":
                 hek = (d.staff, d.onset.numerator, d.onset.denominator, d.value)
                 c_p_harm_exact[hek] = c_p_harm_exact.get(hek, 0) + 1
@@ -4062,21 +4207,14 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
                 n_p_harm_m += 1
 
         g_wrd: list[tuple[int, Fraction, str]] = []
-        g_reh: list[tuple[int, Fraction, str]] = []
-        c_g_tmp: dict[Hashable, int] = {}
-        n_g_tmp = 0
         c_g_harm_exact: dict[Hashable, int] = {}
         c_g_harm_bar: dict[Hashable, int] = {}
         n_g_harm_m = 0
         for d in mg.directions:
-            if d.kind == "words":
+            if _is_system_direction(d) and d.kind in ("tempo", "rehearsal", "words"):
+                _record_sys_dir(sys_slot, d, is_pred=False)
+            elif d.kind == "words":
                 g_wrd.append((d.staff, d.onset, _norm_text_for_cer(d.value, is_words=True)))
-            elif d.kind == "rehearsal":
-                g_reh.append((d.staff, d.onset, _norm_text_for_cer(d.value, is_words=False)))
-            elif d.kind == "tempo":
-                tk = (d.staff, _norm_text_for_cer(d.value, is_words=False))
-                c_g_tmp[tk] = c_g_tmp.get(tk, 0) + 1
-                n_g_tmp += 1
             elif d.kind == "harmony":
                 hek = (d.staff, d.onset.numerator, d.onset.denominator, d.value)
                 c_g_harm_exact[hek] = c_g_harm_exact.get(hek, 0) + 1
@@ -4090,14 +4228,6 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         )
         m_wrd = _soft_match_text_lists(
             p_wrd, g_wrd, require_same_staff=False, shifted_onset_factor=0.7
-        )
-        m_reh = _soft_match_text_lists(
-            p_reh, g_reh, require_same_staff=False, shifted_onset_factor=0.7
-        )
-        m_tmp = (
-            float(_multiset_intersection_size(c_p_tmp, c_g_tmp))
-            if (n_p_tmp and n_g_tmp)
-            else 0.0
         )
         m_hrm_int = (
             _multiset_intersection_size(c_p_harm_exact, c_g_harm_exact)
@@ -4118,19 +4248,13 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         text_sub_counts["words"][0] += m_wrd
         text_sub_counts["words"][1] += len(p_wrd)
         text_sub_counts["words"][2] += len(g_wrd)
-        text_sub_counts["rehearsal"][0] += m_reh
-        text_sub_counts["rehearsal"][1] += len(p_reh)
-        text_sub_counts["rehearsal"][2] += len(g_reh)
-        text_sub_counts["tempo"][0] += m_tmp
-        text_sub_counts["tempo"][1] += n_p_tmp
-        text_sub_counts["tempo"][2] += n_g_tmp
         text_sub_counts["harmony"][0] += m_hrm
         text_sub_counts["harmony"][1] += n_p_harm_m
         text_sub_counts["harmony"][2] += n_g_harm_m
 
-        m_txt_soft = m_lyr + m_wrd + m_reh + m_tmp + m_hrm
-        n_p_txt = len(p_lyr) + len(p_wrd) + len(p_reh) + n_p_tmp + n_p_harm_m
-        n_g_txt = len(g_lyr) + len(g_wrd) + len(g_reh) + n_g_tmp + n_g_harm_m
+        m_txt_soft = m_lyr + m_wrd + m_hrm
+        n_p_txt = len(p_lyr) + len(p_wrd) + n_p_harm_m
+        n_g_txt = len(g_lyr) + len(g_wrd) + n_g_harm_m
         expr_counts["text"][0] += m_txt_soft
         expr_counts["text"][1] += n_p_txt
         expr_counts["text"][2] += n_g_txt
@@ -4273,6 +4397,49 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             + 0.5 * max(0.0, expr_err)
         )
         total_wfpp += compute_effective_measure_cost(raw_edit_cost, m_tc)
+
+    # System-wide matching for tempo, rehearsal, navigation, and tempo/directive words
+    all_sys_slots = sorted(
+        set(sys_p_wrd)
+        | set(sys_g_wrd)
+        | set(sys_p_reh)
+        | set(sys_g_reh)
+        | set(sys_p_tmp)
+        | set(sys_g_tmp)
+    )
+    for slot in all_sys_slots:
+        pw = sys_p_wrd.get(slot, ())
+        gw = sys_g_wrd.get(slot, ())
+        pr = sys_p_reh.get(slot, ())
+        gr = sys_g_reh.get(slot, ())
+        pt = sys_p_tmp.get(slot, {})
+        gt_t = sys_g_tmp.get(slot, {})
+        mw = _soft_match_text_lists(
+            pw, gw, require_same_staff=False, shifted_onset_factor=0.7
+        )
+        mr = _soft_match_text_lists(
+            pr, gr, require_same_staff=False, shifted_onset_factor=0.7
+        )
+        mt = float(_multiset_intersection_size(pt, gt_t)) if (pt and gt_t) else 0.0
+
+        text_sub_counts["words"][0] += mw
+        text_sub_counts["words"][1] += len(pw)
+        text_sub_counts["words"][2] += len(gw)
+        text_sub_counts["rehearsal"][0] += mr
+        text_sub_counts["rehearsal"][1] += len(pr)
+        text_sub_counts["rehearsal"][2] += len(gr)
+        text_sub_counts["tempo"][0] += mt
+        text_sub_counts["tempo"][1] += len(pt)
+        text_sub_counts["tempo"][2] += len(gt_t)
+
+        m_sys = mw + mr + mt
+        n_p_sys = len(pw) + len(pr) + len(pt)
+        n_g_sys = len(gw) + len(gr) + len(gt_t)
+        expr_counts["text"][0] += m_sys
+        expr_counts["text"][1] += n_p_sys
+        expr_counts["text"][2] += n_g_sys
+        if slot in sys_matched_slots or slot[0] == "pred_only" or n_g_sys == 0:
+            total_wfpp += 0.5 * max(0.0, (n_p_sys - m_sys) + (n_g_sys - m_sys))
 
     n_pred = pred_eff.total_notes
     n_gt = gt_total_notes
@@ -4640,6 +4807,39 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     )
 
 
+def _count_gt_text_direction_counts(
+    measures: Sequence[CERMeasure],
+) -> tuple[int, int, int, int]:
+    """Count (n_harm, n_words, n_tempo, n_rehearsal) deduplicating system directions per bar."""
+    n_harm = 0
+    n_words = 0
+    n_tempo = 0
+    n_rehearsal = 0
+    seen_sys: set[tuple[int, str, str, Fraction | None]] = set()
+    for m in measures:
+        for d in m.directions:
+            if d.kind == "harmony":
+                n_harm += 1
+            elif d.kind in ("tempo", "rehearsal", "words"):
+                if _is_system_direction(d):
+                    if d.kind == "tempo":
+                        sk = (m.index, "tempo", _norm_text_for_cer(d.value, is_words=False), None)
+                    elif d.kind == "rehearsal":
+                        sk = (m.index, "rehearsal", _norm_text_for_cer(d.value, is_words=False), d.onset)
+                    else:
+                        sk = (m.index, "words", _norm_text_for_cer(d.value, is_words=True), d.onset)
+                    if sk in seen_sys:
+                        continue
+                    seen_sys.add(sk)
+                if d.kind == "words":
+                    n_words += 1
+                elif d.kind == "tempo":
+                    n_tempo += 1
+                elif d.kind == "rehearsal":
+                    n_rehearsal += 1
+    return n_harm, n_words, n_tempo, n_rehearsal
+
+
 def _filter_page_metrics_optional_kwargs(candidate: Mapping[str, Any]) -> dict[str, Any]:
     """Forward optional telemetry fields only when present on PageMetrics."""
     pm_fields = getattr(PageMetrics, "__dataclass_fields__", {})
@@ -4678,31 +4878,14 @@ def score_musicxml_pair(
             k: (100.0 if k == "hallucination_truncation_pct" else 0.0)
             for k in ERROR_BUCKET_KEYS
         }
-        gt_n_text = (
-            sum(
-                sum(len(n.lyrics) for n in m.notes)
-                + sum(
-                    1
-                    for d in m.directions
-                    if d.kind in ("harmony", "tempo", "rehearsal", "words")
-                )
-                for m in pruned_gt.measures
-            )
-            + gt_n_meta
+        gt_n_harm, gt_n_words, gt_n_tempo, gt_n_rehearsal = _count_gt_text_direction_counts(
+            pruned_gt.measures
         )
+        gt_n_lyric = sum(len(n.lyrics) for m in pruned_gt.measures for n in m.notes)
+        gt_n_text = gt_n_lyric + gt_n_harm + gt_n_words + gt_n_tempo + gt_n_rehearsal + gt_n_meta
         gt_has_tuplets = any(
             n.tuplet is not None for m in pruned_gt.measures for n in m.notes
         )
-        gt_n_harm = sum(
-            1
-            for m in pruned_gt.measures
-            for d in m.directions
-            if d.kind == "harmony"
-        )
-        gt_n_lyric = sum(len(n.lyrics) for m in pruned_gt.measures for n in m.notes)
-        gt_n_words = sum(1 for m in pruned_gt.measures for d in m.directions if d.kind == "words")
-        gt_n_tempo = sum(1 for m in pruned_gt.measures for d in m.directions if d.kind == "tempo")
-        gt_n_rehearsal = sum(1 for m in pruned_gt.measures for d in m.directions if d.kind == "rehearsal")
         gt_has_fb = any(bool(m.figured_bass) for m in pruned_gt.measures)
         gt_has_pedal = any(bool(m.pedals) for m in pruned_gt.measures)
         gt_has_volta = any(m.volta is not None for m in pruned_gt.measures)

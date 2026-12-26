@@ -13,6 +13,7 @@ from typing import Any, Mapping, Sequence
 
 from .cer import (
     _collect_score_metadata_buckets,
+    _count_gt_text_direction_counts,
     _measure_transcribe_cost,
     _prune_empty_gt_parts,
     parse_musicxml,
@@ -265,19 +266,10 @@ def _gt_zero_subtype_metrics(gt_score: Any) -> dict[str, Any]:
     gt_n_meta = len(g_titles) + len(g_authors) + len(g_rights) + len(g_part_names)
     gt_tc = float(sum(_measure_transcribe_cost(m) for m in gt_score.measures) + 0.5 * gt_n_meta)
     gt_has_tuplets = any(n.tuplet is not None for m in gt_score.measures for n in m.notes)
-    gt_n_harm = sum(
-        1 for m in gt_score.measures for d in m.directions if d.kind == "harmony"
+    gt_n_harm, gt_n_words, gt_n_tempo, gt_n_rehearsal = _count_gt_text_direction_counts(
+        gt_score.measures
     )
     gt_n_lyrics = sum(len(n.lyrics) for m in gt_score.measures for n in m.notes)
-    gt_n_words = sum(
-        1 for m in gt_score.measures for d in m.directions if d.kind == "words"
-    )
-    gt_n_tempo = sum(
-        1 for m in gt_score.measures for d in m.directions if d.kind == "tempo"
-    )
-    gt_n_rehearsal = sum(
-        1 for m in gt_score.measures for d in m.directions if d.kind == "rehearsal"
-    )
     gt_n_text = gt_n_lyrics + gt_n_harm + gt_n_words + gt_n_tempo + gt_n_rehearsal + gt_n_meta
     gt_has_fb = any(bool(m.figured_bass) for m in gt_score.measures)
     gt_has_pedal = any(bool(m.pedals) for m in gt_score.measures)
