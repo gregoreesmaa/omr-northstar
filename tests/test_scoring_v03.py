@@ -901,6 +901,40 @@ class TestHarmonyTelemetryAggregation(unittest.TestCase):
             self.assertIn("Harmony Align", scorecard)
             self.assertIn("harm_bag_f1=1.0000", scorecard)
 
+    def test_format_scorecard_includes_delta_hwm_photo_and_cli_catches_parse_error(self) -> None:
+        import io
+        import tempfile
+        from unittest import mock
+        from omr_northstar import cli
+
+        pages = [
+            _make_page(f"p_{d}", domain=d, source_type="synthetic" if d != "HWM" else "archival_photo_scan")
+            for d in ("CDR", "RWP", "ALS", "HWM")
+        ]
+        rep = build_report(pages, system_name="sys-hwm", split="dev-v1")
+        rep["layer2_matrix_and_deltas"]["paired_deltas"]["delta_hwm_photo"] = -4.25
+        sc_with = cli.format_scorecard(rep)
+        self.assertIn("delta_hwm_photo", sc_with)
+        self.assertIn("-4.25", sc_with)
+
+        rep["layer2_matrix_and_deltas"]["paired_deltas"]["delta_hwm_photo"] = None
+        sc_without = cli.format_scorecard(rep)
+        self.assertNotIn("delta_hwm_photo", sc_without)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            xml_dir = tmp / "scores"
+            xml_dir.mkdir()
+            (xml_dir / "bad.musicxml").write_text(
+                "<score-partwise><unclosed></score-partwise>", encoding="utf-8"
+            )
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as err_buf:
+                rc = cli.main(
+                    ["decontam", "--build-index", str(xml_dir), "--out", str(tmp / "idx.json")]
+                )
+            self.assertEqual(rc, 1)
+            self.assertIn("Error:", err_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

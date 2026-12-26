@@ -1387,14 +1387,22 @@ def parse_musicxml(xml_str: str) -> CERScore:
                             staff_transpose_spec[tr_s] = tr_spec
                             part_max_staff = max(part_max_staff, tr_s)
                         else:
-                            if is_mid_context and tr_spec != part_transpose_spec:
-                                transpose_changes_list.append(
-                                    (0, _snap_rational(cursor), tr_spec)
-                                )
+                            n_active_staves = max(1, num_staves, part_max_staff)
+                            if is_mid_context:
+                                t_onset = _snap_rational(cursor)
+                                for s_i in range(1, n_active_staves + 1):
+                                    prev_tr = staff_transpose_spec.get(s_i, part_transpose_spec)
+                                    if tr_spec != prev_tr:
+                                        transpose_changes_list.append(
+                                            (s_i, t_onset, tr_spec)
+                                        )
                             part_transpose = shift
                             part_transpose_spec = tr_spec
                             staff_transpose.clear()
                             staff_transpose_spec.clear()
+                            for s_i in range(1, n_active_staves + 1):
+                                staff_transpose[s_i] = part_transpose
+                                staff_transpose_spec[s_i] = part_transpose_spec
 
                     for ms_el in _iter_children(child, "measure-style"):
                         ms_num_txt = ms_el.attrib.get("number")
@@ -1625,10 +1633,13 @@ def parse_musicxml(xml_str: str) -> CERScore:
                             repeat_end = True
                             barline_right = "repeat-end"
                     else:
-                        if loc == "left":
-                            barline_left = mapped_style
-                        else:
-                            barline_right = mapped_style
+                        if style_txt:
+                            if loc == "left":
+                                if barline_left != "repeat-start":
+                                    barline_left = mapped_style
+                            else:
+                                if barline_right != "repeat-end":
+                                    barline_right = mapped_style
 
                 elif tag == "direction":
                     dir_is_system = child.attrib.get("directive", "no").strip().lower() == "yes"
@@ -2942,6 +2953,135 @@ def _compute_bsvr(measures: Sequence[CERMeasure]) -> float:
     return valid / total
 
 
+def _measure_end_and_pad_flag(m: CERMeasure, nom_len: Fraction) -> tuple[Fraction, bool]:
+    """Return ``(max_end, is_empty_or_full_rest_pad)`` for a measure."""
+    has_non_grace_notes = False
+    max_end = _FRAC_ZERO
+    for n in m.notes:
+        if not n.grace:
+            has_non_grace_notes = True
+            end = n.onset + n.duration
+            if end > max_end:
+                max_end = end
+    for r in m.rests:
+        end = r.onset + r.duration
+        if end > max_end:
+            max_end = end
+    for f in m.forwards:
+        end = f.onset + f.duration
+        if end > max_end:
+            max_end = end
+    if max_end <= _FRAC_ZERO:
+        return _FRAC_ZERO, True
+    is_full_rest_pad = (
+        not has_non_grace_notes
+        and not m.forwards
+        and bool(m.rests)
+        and (any(r.is_full_measure for r in m.rests) or max_end >= nom_len)
+    )
+    return max_end, is_full_rest_pad
+
+
+def _compute_synchronized_measure_timing(
+    score: CERScore,
+) -> tuple[
+    dict[tuple[str, int], Fraction],
+    dict[tuple[str, int], Fraction],
+    dict[tuple[str, int], Fraction],
+    dict[tuple[str, int], bool],
+    dict[str, int],
+    dict[int, Fraction],
+    dict[int, bool],
+]:
+    """Precompute per-(base_part, m_idx) and score-wide synchronized measure timing."""
+    base_m_nominal: dict[tuple[str, int], Fraction] = {}
+    base_m_actual: dict[tuple[str, int], Fraction] = {}
+    base_m_nonpad_actual: dict[tuple[str, int], Fraction] = {}
+    base_m_partial_flag: dict[tuple[str, int], bool] = {}
+    base_m_max_idx: dict[str, int] = {}
+    idx_nonpad_actual: dict[int, Fraction] = {}
+    idx_partial_flag: dict[int, bool] = {}
+
+    for m in score.measures:
+        bpid = _base_part_id(m.part_id)
+        key_bm = (bpid, m.index)
+        if m.index > base_m_max_idx.get(bpid, -1):
+            base_m_max_idx[bpid] = m.index
+        if key_bm not in base_m_nominal:
+            ctx0 = m.contexts.get(1) or next(iter(m.contexts.values()), CERContext())
+            base_m_nominal[key_bm] = Fraction(ctx0.time_num, ctx0.time_den)
+        if m.is_implicit or m.is_senza_misura:
+            base_m_partial_flag[key_bm] = True
+            idx_partial_flag[m.index] = True
+        max_end, is_pad = _measure_end_and_pad_flag(m, base_m_nominal[key_bm])
+        prev_act = base_m_actual.get(key_bm)
+        if prev_act is None or max_end > prev_act:
+            base_m_actual[key_bm] = max_end
+        if not is_pad:
+            prev_np = base_m_nonpad_actual.get(key_bm)
+            if prev_np is None or max_end > prev_np:
+                base_m_nonpad_actual[key_bm] = max_end
+            prev_idx_np = idx_nonpad_actual.get(m.index)
+            if prev_idx_np is None or max_end > prev_idx_np:
+                idx_nonpad_actual[m.index] = max_end
+
+    return (
+        base_m_nominal,
+        base_m_actual,
+        base_m_nonpad_actual,
+        base_m_partial_flag,
+        base_m_max_idx,
+        idx_nonpad_actual,
+        idx_partial_flag,
+    )
+
+
+def _resolve_effective_measure_length(
+    m: CERMeasure,
+    bpid: str,
+    base_m_nominal: Mapping[tuple[str, int], Fraction],
+    base_m_actual: Mapping[tuple[str, int], Fraction],
+    base_m_nonpad_actual: Mapping[tuple[str, int], Fraction],
+    base_m_partial_flag: Mapping[tuple[str, int], bool],
+    base_m_max_idx: Mapping[str, int],
+    idx_nonpad_actual: Mapping[int, Fraction],
+    idx_partial_flag: Mapping[int, bool],
+) -> tuple[Fraction, bool, Fraction]:
+    """Return ``(m_len, is_partial_bar, eff_act)`` for measure ``m``."""
+    key_bm = (bpid, m.index)
+    nom_len = base_m_nominal[key_bm]
+    part_act = base_m_actual.get(key_bm, _FRAC_ZERO)
+    base_np = base_m_nonpad_actual.get(key_bm, _FRAC_ZERO)
+    shared_act = idx_nonpad_actual.get(m.index, _FRAC_ZERO)
+
+    if m.index == 0:
+        eff_act = shared_act if shared_act > _FRAC_ZERO else part_act
+        is_partial_bar = (
+            idx_partial_flag.get(0, False)
+            or base_m_partial_flag.get(key_bm, False)
+            or (base_m_max_idx.get(bpid, 0) >= 1 and _FRAC_ZERO < eff_act < nom_len)
+        )
+    else:
+        _, m_is_pad = _measure_end_and_pad_flag(m, nom_len)
+        if base_np > _FRAC_ZERO:
+            eff_act = base_np
+        elif m_is_pad and shared_act > _FRAC_ZERO:
+            eff_act = shared_act
+        else:
+            eff_act = part_act
+        is_partial_bar = (
+            base_m_partial_flag.get(key_bm, False)
+            or (m_is_pad and idx_partial_flag.get(m.index, False))
+            or (
+                base_m_max_idx.get(bpid, 0) >= 1
+                and m.index == base_m_max_idx[bpid]
+                and _FRAC_ZERO < eff_act < nom_len
+            )
+        )
+    m_len = eff_act if (is_partial_bar and eff_act > _FRAC_ZERO) else nom_len
+    return m_len, is_partial_bar, eff_act
+
+
 def _extract_sounding_event_counts(
     score: CERScore,
     forced_measure_lens: Mapping[tuple[str, int], Fraction] | None = None,
@@ -2950,55 +3090,15 @@ def _extract_sounding_event_counts(
     events: dict[tuple[int, int, int, int, int], int] = {}
     total_events = 0
 
-    base_m_nominal: dict[tuple[str, int], Fraction] = {}
-    base_m_actual: dict[tuple[str, int], Fraction] = {}
-    base_m_partial_flag: dict[tuple[str, int], bool] = {}
-    base_m_max_idx: dict[str, int] = {}
-
-    for m in score.measures:
-        bpid = _base_part_id(m.part_id)
-        key_bm = (bpid, m.index)
-        prev_max = base_m_max_idx.get(bpid, -1)
-        if m.index > prev_max:
-            base_m_max_idx[bpid] = m.index
-        if key_bm not in base_m_nominal:
-            ctx0 = m.contexts.get(1) or next(iter(m.contexts.values()), CERContext())
-            base_m_nominal[key_bm] = Fraction(ctx0.time_num, ctx0.time_den)
-        if m.is_implicit or m.is_senza_misura:
-            base_m_partial_flag[key_bm] = True
-        max_end = _FRAC_ZERO
-        for n in m.notes:
-            if not n.grace:
-                end = n.onset + n.duration
-                if end > max_end:
-                    max_end = end
-        for r in m.rests:
-            end = r.onset + r.duration
-            if end > max_end:
-                max_end = end
-        for f in m.forwards:
-            end = f.onset + f.duration
-            if end > max_end:
-                max_end = end
-        prev_act = base_m_actual.get(key_bm)
-        if prev_act is None or max_end > prev_act:
-            base_m_actual[key_bm] = max_end
+    timing = _compute_synchronized_measure_timing(score)
 
     part_offset: dict[str, Fraction] = {}
     notes_by_base: dict[str, list[tuple[Fraction, int, CERNote]]] = defaultdict(list)
 
     for m in score.measures:
         bpid = _base_part_id(m.part_id)
-        key_bm = (bpid, m.index)
         m_start = part_offset.get(m.part_id, _FRAC_ZERO)
-        nom_len = base_m_nominal[key_bm]
-        act_len = base_m_actual.get(key_bm, _FRAC_ZERO)
-        is_partial_bar = base_m_partial_flag.get(key_bm, False) or (
-            base_m_max_idx.get(bpid, 0) >= 1
-            and (m.index == 0 or m.index == base_m_max_idx[bpid])
-            and _FRAC_ZERO < act_len < nom_len
-        )
-        m_len = act_len if (is_partial_bar and act_len > 0) else nom_len
+        m_len, _, _ = _resolve_effective_measure_length(m, bpid, *timing)
         if forced_measure_lens is not None:
             fl = forced_measure_lens.get((m.part_id, m.index))
             if fl is not None:
@@ -3072,38 +3172,8 @@ def _extract_sounding_events(
     """
     events: Counter[Hashable] = Counter()
 
-    # Compute synchronized measure durations per (base_part_id, measure_index)
-    base_m_nominal: dict[tuple[str, int], Fraction] = {}
-    base_m_actual: dict[tuple[str, int], Fraction] = defaultdict(Fraction)
-    base_m_partial_flag: dict[tuple[str, int], bool] = defaultdict(bool)
-    base_m_max_idx: dict[str, int] = defaultdict(int)
-
-    for m in score.measures:
-        bpid = _base_part_id(m.part_id)
-        key_bm = (bpid, m.index)
-        if m.index > base_m_max_idx[bpid]:
-            base_m_max_idx[bpid] = m.index
-        ctx0 = next(iter(m.contexts.values()), CERContext())
-        nom = Fraction(ctx0.time_num, ctx0.time_den)
-        base_m_nominal.setdefault(key_bm, nom)
-        if m.is_implicit or m.is_senza_misura:
-            base_m_partial_flag[key_bm] = True
-        max_end = Fraction(0)
-        for n in m.notes:
-            if not n.grace:
-                end = n.onset + n.duration
-                if end > max_end:
-                    max_end = end
-        for r in m.rests:
-            end = r.onset + r.duration
-            if end > max_end:
-                max_end = end
-        for f in m.forwards:
-            end = f.onset + f.duration
-            if end > max_end:
-                max_end = end
-        if max_end > base_m_actual[key_bm]:
-            base_m_actual[key_bm] = max_end
+    # Compute synchronized measure durations per (base_part_id, measure_index) and score-wide
+    timing = _compute_synchronized_measure_timing(score)
 
     # Compute cumulative measure start offsets per part_id
     part_offset: dict[str, Fraction] = defaultdict(Fraction)
@@ -3111,16 +3181,8 @@ def _extract_sounding_events(
 
     for m in score.measures:
         bpid = _base_part_id(m.part_id)
-        key_bm = (bpid, m.index)
         m_start = part_offset[m.part_id]
-        nom_len = base_m_nominal[key_bm]
-        act_len = base_m_actual[key_bm]
-        is_partial_bar = base_m_partial_flag[key_bm] or (
-            base_m_max_idx[bpid] >= 1
-            and m.index in (0, base_m_max_idx[bpid])
-            and Fraction(0) < act_len < nom_len
-        )
-        m_len = act_len if (is_partial_bar and act_len > 0) else nom_len
+        m_len, _, _ = _resolve_effective_measure_length(m, bpid, *timing)
         if forced_measure_lens is not None and (m.part_id, m.index) in forced_measure_lens:
             m_len = forced_measure_lens[(m.part_id, m.index)]
 
@@ -3402,7 +3464,7 @@ def _prune_empty_gt_parts(gt: CERScore) -> CERScore:
         if m.part_id in kept_set or not m.directions:
             continue
         for d in m.directions:
-            if d.kind not in _SYSTEM_LEVEL_DIRECTION_KINDS:
+            if d.kind not in _SYSTEM_LEVEL_DIRECTION_KINDS or not _is_system_direction(d):
                 continue
             target_pos: int | None = None
             if (m.number, m.index) in first_kept_by_num_idx:
@@ -4649,47 +4711,23 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     # pads the pickup bar with trailing rests to full nominal length, align the
     # predicted bar's unrolled length to the GT partial bar length when all
     # predicted notes finish within the GT partial bar duration.
-    gt_max_idx_by_base: dict[str, int] = defaultdict(int)
-    gt_base_actual: dict[tuple[str, int], Fraction] = defaultdict(Fraction)
-    gt_base_partial_flag: dict[tuple[str, int], bool] = defaultdict(bool)
-    for mg in gt_eff.measures:
-        bpid = _base_part_id(mg.part_id)
-        if mg.index > gt_max_idx_by_base[bpid]:
-            gt_max_idx_by_base[bpid] = mg.index
-        key_bm = (bpid, mg.index)
-        if mg.is_implicit or mg.is_senza_misura:
-            gt_base_partial_flag[key_bm] = True
-        mg_end = max(
-            [n.onset + n.duration for n in mg.notes if not n.grace]
-            + [r.onset + r.duration for r in mg.rests]
-            + [f.onset + f.duration for f in mg.forwards],
-            default=Fraction(0),
-        )
-        if mg_end > gt_base_actual[key_bm]:
-            gt_base_actual[key_bm] = mg_end
+    gt_timing = _compute_synchronized_measure_timing(gt_eff)
     forced_pred_lens: dict[tuple[str, int], Fraction] = {}
     for p_i, g_i in alignment:
         if p_i is None or g_i is None:
             continue
         mp = pred_eff.measures[p_i]
         mg = gt_eff.measures[g_i]
-        g_ctx = next(iter(mg.contexts.values()), CERContext())
-        g_nom = Fraction(g_ctx.time_num, g_ctx.time_den)
         g_bpid = _base_part_id(mg.part_id)
-        g_key_bm = (g_bpid, mg.index)
-        g_part_act = gt_base_actual[g_key_bm]
-        g_is_partial = gt_base_partial_flag[g_key_bm] or (
-            gt_max_idx_by_base[g_bpid] >= 1
-            and mg.index in (0, gt_max_idx_by_base[g_bpid])
-            and Fraction(0) < g_part_act < g_nom
-        )
-        if g_is_partial and Fraction(0) < g_part_act < g_nom:
+        g_nom = gt_timing[0][(g_bpid, mg.index)]
+        _, g_is_partial, g_eff_act = _resolve_effective_measure_length(mg, g_bpid, *gt_timing)
+        if g_is_partial and _FRAC_ZERO < g_eff_act < g_nom:
             p_note_end = max(
                 (n.onset + n.duration for n in mp.notes if not n.grace),
-                default=Fraction(0),
+                default=_FRAC_ZERO,
             )
-            if p_note_end <= g_part_act:
-                forced_pred_lens[(mp.part_id, mp.index)] = g_part_act
+            if p_note_end <= g_eff_act:
+                forced_pred_lens[(mp.part_id, mp.index)] = g_eff_act
 
     play_pred, n_play_pred = _extract_sounding_event_counts(
         pred_eff, forced_measure_lens=forced_pred_lens or None

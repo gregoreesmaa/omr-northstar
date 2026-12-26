@@ -40,7 +40,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from omr_northstar.cer import read_musicxml_text  # noqa: E402
+from omr_northstar.cer import _timewise_to_partwise, read_musicxml_text  # noqa: E402
 
 SCHEMA_VERSION = "1.0"
 MAX_SHINGLES_PER_ENTRY = 64
@@ -892,6 +892,8 @@ def _parse_alter(text: str | None) -> int:
 def extract_musicxml_note_streams(musicxml_str: str) -> list[list[tuple[int, Fraction]]]:
     """Extract skyline (midi_pitch, dur_beats) streams per (part, staff, voice) from MusicXML."""
     root = ET.fromstring(musicxml_str)
+    if _strip_ns(root.tag) == "score-timewise":
+        root = _timewise_to_partwise(root)
     streams: list[list[tuple[int, Fraction]]] = []
 
     for part in _iter_children(root, "part"):

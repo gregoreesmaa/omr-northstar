@@ -578,6 +578,16 @@ def _format_pitch(step: str, alter: int, octave: int) -> str:
     return f"{step}{_ALTER_TO_SYMBOL.get(alter, str(alter))}{octave}"
 
 
+def _insert_tie_after_duration(note_el: ET.Element, tie_type: str) -> None:
+    """Insert <tie type=.../> immediately after <duration> to preserve MusicXML XSD order."""
+    tie_el = ET.Element("tie", {"type": tie_type})
+    for idx, child in enumerate(list(note_el)):
+        if child.tag == "duration":
+            note_el.insert(idx + 1, tie_el)
+            return
+    note_el.append(tie_el)
+
+
 def _build_note_element(
     step: str,
     alter: int,
@@ -636,7 +646,7 @@ def generate_ostinato_trap_musicxml(
         note_idx = rng.randrange(len(base_pattern))
         bar_mutation_plan[bar_num] = (note_idx, mtype)
 
-    score = ET.Element("score-partwise", {"version": "4.0"})
+    score = ET.Element("score-partwise", {"version": "3.1"})
     part_list = ET.SubElement(score, "part-list")
     score_part = ET.SubElement(part_list, "score-part", {"id": "P1"})
     ET.SubElement(score_part, "part-name").text = "Ostinato Trap"
@@ -1647,6 +1657,8 @@ def _run_external_degrader_cli(
     input_path: pathlib.Path,
     preset: VisualStressPreset,
     seed: int,
+    *,
+    source_is_aged: bool = False,
 ) -> tuple[pathlib.Path, dict[str, Any]]:
     """Invoke an optional external degradation CLI binary (e.g., photo-degrade)."""
     out_dir = pathlib.Path(tempfile.mkdtemp(prefix="omr_ns_stress_"))
@@ -1659,8 +1671,9 @@ def _run_external_degrader_cli(
         "--seed",
         str(seed),
     ]
-    if preset.external_profile:
-        cmd.extend(["--profile", preset.external_profile])
+    effective_profile = "CameraOnly" if source_is_aged else preset.external_profile
+    if effective_profile:
+        cmd.extend(["--profile", effective_profile])
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         raise RuntimeError(
@@ -1710,13 +1723,16 @@ def apply_visual_stress(
             external_fallback_reason = "binary_not_found"
         elif spec.perturbation_stage == "capture" and isinstance(image, (str, pathlib.Path)):
             in_path = pathlib.Path(image)
-            out_path, cli_info = _run_external_degrader_cli(resolved_bin, in_path, spec, seed)
+            out_path, cli_info = _run_external_degrader_cli(
+                resolved_bin, in_path, spec, seed, source_is_aged=source_is_aged
+            )
+            effective_profile = "CameraOnly" if source_is_aged else spec.external_profile
             meta: dict[str, Any] = {
                 "preset_name": spec.name,
                 "perturbation_stage": spec.perturbation_stage,
                 "backend": "external_cli",
                 "external_binary": resolved_bin,
-                "external_profile": spec.external_profile,
+                "external_profile": effective_profile,
                 "seed": int(seed),
                 "skip_paper_aging": bool(spec.skip_paper_aging or source_is_aged),
                 "skip_ink_degrade": bool(spec.skip_ink_degrade or source_is_aged),
@@ -3071,7 +3087,7 @@ def generate_engraving_micro_variance_trap_musicxml(
                 ET.SubElement(notat, "slur", {"type": "stop", "number": "2"})
             if i == 3:
                 ET.SubElement(notat, "slur", {"type": "stop", "number": "1"})
-                ET.SubElement(ne, "tie", {"type": "start"})
+                _insert_tie_after_duration(ne, "start")
                 ET.SubElement(notat, "tied", {"type": "start"})
             m1.append(ne)
         d_stop = ET.SubElement(m1, "direction", {"placement": "below"})
@@ -3082,7 +3098,7 @@ def generate_engraving_micro_variance_trap_musicxml(
         ET.SubElement(ET.SubElement(d_dim, "direction-type"), "wedge", {"type": "diminuendo", "niente": "yes"})
         # Tied continuation from m1[-1]
         nt_cont = _build_note_element(*p1[3], duration=12, note_type="quarter")
-        ET.SubElement(nt_cont, "tie", {"type": "stop"})
+        _insert_tie_after_duration(nt_cont, "stop")
         ET.SubElement(_ensure_notations(nt_cont), "tied", {"type": "stop"})
         m2.append(nt_cont)
         # Wavy glissando pair + final quarter

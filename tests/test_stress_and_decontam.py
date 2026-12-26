@@ -1237,6 +1237,98 @@ class TestTupletAndEngravingMicroVarianceSuite(unittest.TestCase):
         with self.assertRaises(ValueError):
             score_engraving_style_invariance([0.95], [0.94], max_drop=-0.01)
 
+    def test_decontam_timewise_to_partwise_and_ostinato_version_31(self) -> None:
+        # 1. Ostinato trap emits MusicXML 3.1 default
+        ost_xml, _ = generate_ostinato_trap_musicxml(seed=42, n_bars=4)
+        self.assertEqual(ET.fromstring(ost_xml).attrib.get("version"), "3.1")
+
+        # 2. <score-timewise> produces identical 8-gram hashes and overlap detection as <score-partwise>
+        notes = [
+            ("C", 0, 4, 4),
+            ("D", 0, 4, 4),
+            ("E", 0, 4, 4),
+            ("F", 0, 4, 4),
+            ("G", 0, 4, 4),
+            ("A", 0, 4, 4),
+            ("B", 0, 4, 4),
+            ("C", 0, 5, 4),
+        ]
+        partwise_xml = _make_melody_musicxml(notes, divisions=4)
+        note_tags = "".join(
+            f"<note><pitch><step>{s}</step>"
+            + (f"<alter>{a}</alter>" if a != 0 else "")
+            + f"<octave>{o}</octave></pitch><duration>{d}</duration><voice>1</voice></note>"
+            for s, a, o, d in notes
+        )
+        timewise_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<score-timewise version="3.1">'
+            '<part-list><score-part id="P1"><part-name>M</part-name></score-part></part-list>'
+            '<measure number="1"><part id="P1">'
+            "<attributes><divisions>4</divisions></attributes>"
+            f"{note_tags}"
+            "</part></measure>"
+            "</score-timewise>"
+        )
+        self.assertEqual(
+            compute_symbolic_8gram_hashes(timewise_xml, n=8),
+            compute_symbolic_8gram_hashes(partwise_xml, n=8),
+        )
+        idx = build_scrubbing_index({"sealed_tw": timewise_xml}, n=8)
+        overlaps = check_corpus_overlap({"cand_pw": partwise_xml}, idx, min_shared_8grams=1)
+        self.assertIn("cand_pw", overlaps)
+        self.assertIn("sealed_tw", overlaps["cand_pw"])
+
+    def test_m2_tie_immediately_after_duration_and_external_cli_camera_only(self) -> None:
+        from omr_northstar.stress import _run_external_degrader_cli
+
+        xml_str, _ = generate_engraving_micro_variance_trap_musicxml(
+            7, family="M2_slurs_ties_hairpins_gliss"
+        )
+        root = ET.fromstring(xml_str)
+        tie_notes = [n for n in root.findall(".//note") if n.find("tie") is not None]
+        self.assertEqual(len(tie_notes), 2)
+        for n in tie_notes:
+            tags = [c.tag for c in list(n)]
+            dur_idx = tags.index("duration")
+            self.assertEqual(tags[dur_idx + 1], "tie", f"unexpected tag order: {tags}")
+
+        # Verify source_is_aged=True forces --profile CameraOnly on external CLI path.
+        buf = ImageBuffer(32, 32, bytes([240, 240, 240] * (32 * 32)))
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            in_ppm = tmp / "page.ppm"
+            in_ppm.write_bytes(buf.to_ppm_bytes())
+            fake_out = tmp / "out.ppm"
+            fake_out.write_bytes(buf.to_ppm_bytes())
+            spec = get_visual_stress_preset("book_gutter_bend")
+
+            def _fake_subproc(cmd, capture_output, text, check):
+                out_dir = pathlib.Path(cmd[cmd.index("--out-dir") + 1])
+                (out_dir / "out.ppm").write_bytes(buf.to_ppm_bytes())
+                return mock.Mock(returncode=0, stderr="")
+
+            with mock.patch("omr_northstar.stress.subprocess.run", side_effect=_fake_subproc) as mrun:
+                _, info = _run_external_degrader_cli(
+                    "photo-degrade", in_ppm, spec, 13, source_is_aged=True
+                )
+                cmd = info["command"]
+                self.assertEqual(cmd[cmd.index("--profile") + 1], "CameraOnly")
+                self.assertEqual(mrun.call_count, 1)
+
+            with (
+                mock.patch("omr_northstar.stress._resolve_external_cli", return_value="/usr/bin/photo-degrade"),
+                mock.patch(
+                    "omr_northstar.stress._run_external_degrader_cli",
+                    return_value=(fake_out, {"command": ["photo-degrade"], "out_dir": str(tmp)}),
+                ) as mock_run,
+            ):
+                _, meta_aged = apply_visual_stress(
+                    in_ppm, "book_gutter_bend", seed=13, external_cli="photo-degrade", source_is_aged=True
+                )
+                self.assertEqual(mock_run.call_args.kwargs.get("source_is_aged"), True)
+                self.assertEqual(meta_aged["external_profile"], "CameraOnly")
+
 
 if __name__ == "__main__":
     unittest.main()

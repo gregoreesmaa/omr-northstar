@@ -467,6 +467,108 @@ class TestValidateV03Fields(unittest.TestCase):
         bad_q["layer4_forensic_pack"]["metadata_slices"]["by_era"]["19c"]["mean_q"] = 101.0  # type: ignore[index]
         self.assertTrue(any(".mean_q" in e for e in validate_report(bad_q)))
 
+    def test_validate_report_page_summary_and_matrix_cell_bounds(self) -> None:
+        rep = _make_base_report()
+        rep["layer4_forensic_pack"]["per_page_scores"] = [  # type: ignore[index]
+            {
+                "page_id": "p1",
+                "work_id": "w1",
+                "domain": "CDR",
+                "tier": "T1",
+                "q_score": 88.0,
+                "wfpp": 5.0,
+                "ntsr": 0.9,
+                "catastrophic_failure": False,
+            }
+        ]
+        self.assertEqual(validate_report(rep), [])
+
+        # Invalid worst_pages / best_pages / per_page_scores bounds
+        for roster_path in (
+            ("layer4_forensic_pack", "worst_pages"),
+            ("layer4_forensic_pack", "best_pages"),
+            ("layer4_forensic_pack", "per_page_scores"),
+        ):
+            bad_q = copy.deepcopy(rep)
+            bad_q[roster_path[0]][roster_path[1]][0]["q_score"] = 105.0  # type: ignore[index]
+            self.assertTrue(any(".q_score" in e for e in validate_report(bad_q)), roster_path)
+
+            bad_wfpp = copy.deepcopy(rep)
+            bad_wfpp[roster_path[0]][roster_path[1]][0]["wfpp"] = -0.5  # type: ignore[index]
+            self.assertTrue(any(".wfpp" in e for e in validate_report(bad_wfpp)), roster_path)
+
+            bad_cf = copy.deepcopy(rep)
+            bad_cf[roster_path[0]][roster_path[1]][0]["catastrophic_failure"] = 1  # type: ignore[index]
+            self.assertTrue(
+                any(".catastrophic_failure" in e for e in validate_report(bad_cf)), roster_path
+            )
+
+        bad_top_pps = copy.deepcopy(rep)
+        bad_top_pps["per_page_scores"] = [
+            {
+                "page_id": "p1",
+                "domain": "CDR",
+                "q_score": float("nan"),
+                "wfpp": 0.0,
+                "catastrophic_failure": False,
+            }
+        ]
+        self.assertTrue(any("per_page_scores[0].q_score" in e for e in validate_report(bad_top_pps)))
+
+        # Invalid tier_domain_matrix cell schemas
+        bad_mat_missing = copy.deepcopy(rep)
+        del bad_mat_missing["layer2_matrix_and_deltas"]["tier_domain_matrix"]["T0"]  # type: ignore[index]
+        self.assertTrue(any("missing tier 'T0'" in e for e in validate_report(bad_mat_missing)))
+
+        bad_mat_cell = copy.deepcopy(rep)
+        bad_mat_cell["layer2_matrix_and_deltas"]["tier_domain_matrix"]["T0"]["CDR"]["mean_q"] = 120.0  # type: ignore[index]
+        self.assertTrue(any("T0.CDR.mean_q" in e for e in validate_report(bad_mat_cell)))
+
+        bad_mat_cnt = copy.deepcopy(rep)
+        bad_mat_cnt["layer2_matrix_and_deltas"]["tier_domain_matrix"]["T0"]["CDR"]["count"] = True  # type: ignore[index]
+        self.assertTrue(any("T0.CDR.count" in e for e in validate_report(bad_mat_cnt)))
+
+        bad_mat_extra = copy.deepcopy(rep)
+        bad_mat_extra["layer2_matrix_and_deltas"]["tier_domain_matrix"]["T0"]["CDR"]["extra"] = 1  # type: ignore[index]
+        self.assertTrue(any("T0.CDR: unknown field" in e for e in validate_report(bad_mat_extra)))
+
+    def test_validate_page_records_missing_enum_and_range_checks(self) -> None:
+        ok = _make_valid_page_record(
+            era_sub_bucket="early_20c_1900_1959",
+            dpi_bucket="dpi_gt_300",
+        )
+        ok["photometry"]["bleed_through_alpha"] = 0.2
+        ok["photometry"]["specular_clip_area_pct"] = 5.0
+        ok["optics_codec"]["quality_factor"] = 85
+        ok["provenance"]["human_agreement_f1"] = 0.96
+        self.assertEqual(validate_page_records([ok]), [])
+
+        bad_esb = _make_valid_page_record(era_sub_bucket="18c_early")
+        self.assertTrue(any("era_sub_bucket" in e for e in validate_page_records([bad_esb])))
+
+        bad_dpi = _make_valid_page_record(dpi_bucket="dpi_999")
+        self.assertTrue(any("dpi_bucket" in e for e in validate_page_records([bad_dpi])))
+
+        bad_qf = _make_valid_page_record()
+        bad_qf["optics_codec"]["quality_factor"] = 101
+        self.assertTrue(any("quality_factor" in e for e in validate_page_records([bad_qf])))
+
+        bad_qf_bool = _make_valid_page_record()
+        bad_qf_bool["optics_codec"]["quality_factor"] = True
+        self.assertTrue(any("quality_factor" in e for e in validate_page_records([bad_qf_bool])))
+
+        bad_bta = _make_valid_page_record()
+        bad_bta["photometry"]["bleed_through_alpha"] = 1.5
+        self.assertTrue(any("bleed_through_alpha" in e for e in validate_page_records([bad_bta])))
+
+        bad_spec = _make_valid_page_record()
+        bad_spec["photometry"]["specular_clip_area_pct"] = -1.0
+        self.assertTrue(any("specular_clip_area_pct" in e for e in validate_page_records([bad_spec])))
+
+        bad_haf = _make_valid_page_record()
+        bad_haf["provenance"]["human_agreement_f1"] = 1.2
+        self.assertTrue(any("human_agreement_f1" in e for e in validate_page_records([bad_haf])))
+
 
 if __name__ == "__main__":
     unittest.main()

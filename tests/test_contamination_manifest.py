@@ -439,6 +439,28 @@ class TestPublishedContaminationManifest(unittest.TestCase):
         self.assertIn("462017400", self.data["all_rism_ids"])
         self.assertIn("btv1b100760232", self.data["all_gallica_arks"])
 
+    def test_extract_musicxml_note_streams_timewise_parity(self) -> None:
+        notes = [("C", 0, 4, 4), ("D", 0, 4, 4), ("E", 0, 4, 4), ("F", 0, 4, 4)]
+        partwise_xml = _make_musicxml(notes, divisions=4)
+        note_tags = "".join(
+            f"<note><pitch><step>{s}</step><octave>{o}</octave></pitch>"
+            f"<duration>{d}</duration><voice>1</voice></note>"
+            for s, _, o, d in notes
+        )
+        timewise_xml = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<score-timewise version="3.1">'
+            '<part-list><score-part id="P1"><part-name>P1</part-name></score-part></part-list>'
+            '<measure number="1"><part id="P1">'
+            "<attributes><divisions>4</divisions></attributes>"
+            f"{note_tags}"
+            "</part></measure></score-timewise>"
+        )
+        self.assertEqual(
+            bcm.extract_musicxml_note_streams(timewise_xml),
+            bcm.extract_musicxml_note_streams(partwise_xml),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

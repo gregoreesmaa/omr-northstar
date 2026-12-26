@@ -535,6 +535,211 @@ class TestEvalDirAndDecontamCLI(unittest.TestCase):
         self.assertEqual([(c[2], c[3]) for c in m3_s1.context_changes], [("key", "0")])
         self.assertEqual(m3_s2.context_changes, ())
 
+    def test_part_wide_transpose_per_staff_tracking(self) -> None:
+        from fractions import Fraction
+        from omr_northstar.cer import CERTranspose, parse_musicxml
+
+        # Measure 1: staff 2 set to Bb (-2 semitones), staff 1 concert (0).
+        # Measure 2: part-wide reset to concert (0) -> only staff 2 changed!
+        # Measure 3: part-wide set to -2 -> only staff 1 changed (staff 2 was already concert in m2, wait:
+        # if m2 reset both to 0, then in m3 both change; so test reset in m2, and separate score for -2!)
+        reset_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Horns</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>1</divisions><staves>2</staves>
+        <key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time>
+        <transpose number="2"><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose>
+      </attributes>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><staff>1</staff></note>
+      <backup><duration>4</duration></backup>
+      <note><pitch><step>D</step><octave>4</octave></pitch><duration>4</duration><voice>2</voice><staff>2</staff></note>
+    </measure>
+    <measure number="2">
+      <attributes><transpose><diatonic>0</diatonic><chromatic>0</chromatic></transpose></attributes>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><staff>1</staff></note>
+      <backup><duration>4</duration></backup>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>2</voice><staff>2</staff></note>
+    </measure>
+  </part>
+</score-partwise>"""
+        sc_reset = parse_musicxml(reset_xml)
+        m2_s1 = [m for m in sc_reset.measures if m.part_id == "P1_s1" and m.index == 1][0]
+        m2_s2 = [m for m in sc_reset.measures if m.part_id == "P1_s2" and m.index == 1][0]
+        self.assertEqual(m2_s1.transpose_changes, ())
+        self.assertEqual(m2_s2.transpose_changes, ((1, Fraction(0, 1), CERTranspose(0, 0, 0)),))
+
+        # Part-wide shift to -2 after staff 2 was already -2 -> only staff 1 emits change
+        converge_xml = reset_xml.replace(
+            "<transpose><diatonic>0</diatonic><chromatic>0</chromatic></transpose>",
+            "<transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose>",
+        )
+        sc_conv = parse_musicxml(converge_xml)
+        c2_s1 = [m for m in sc_conv.measures if m.part_id == "P1_s1" and m.index == 1][0]
+        c2_s2 = [m for m in sc_conv.measures if m.part_id == "P1_s2" and m.index == 1][0]
+        self.assertEqual(
+            c2_s1.transpose_changes, ((1, Fraction(0, 1), CERTranspose(-1, -2, 0)),)
+        )
+        self.assertEqual(c2_s2.transpose_changes, ())
+
+    def test_multipart_vs_grandstaff_pickup_bucket_a_equivalence(self) -> None:
+        from omr_northstar.cer import (
+            _extract_sounding_event_counts,
+            _extract_sounding_events,
+            align_and_score_cer,
+            parse_musicxml,
+        )
+
+        # Grand-staff 2-stave score: staff 1 has 1/4 pickup, staff 2 has full-measure rest padding
+        grand_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="0" implicit="yes">
+      <attributes>
+        <divisions>1</divisions><staves>2</staves>
+        <key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef number="1"><sign>G</sign><line>2</line></clef>
+        <clef number="2"><sign>F</sign><line>4</line></clef>
+      </attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+      <backup><duration>1</duration></backup>
+      <note><rest measure="yes"/><duration>4</duration><voice>2</voice><staff>2</staff></note>
+    </measure>
+    <measure number="1">
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <backup><duration>4</duration></backup>
+      <note><pitch><step>G</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff></note>
+    </measure>
+  </part>
+</score-partwise>"""
+
+        # Equivalent 2-part encoding: P1 has 1/4 pickup, P2 has full-measure rest padding
+        multipart_fullrest_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list>
+    <score-part id="P1"><part-name>RH</part-name></score-part>
+    <score-part id="P2"><part-name>LH</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="0" implicit="yes">
+      <attributes>
+        <divisions>1</divisions><key><fifths>0</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>
+    </measure>
+    <measure number="1">
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note>
+    </measure>
+  </part>
+  <part id="P2">
+    <measure number="0" implicit="yes">
+      <attributes>
+        <divisions>1</divisions><key><fifths>0</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>F</sign><line>4</line></clef>
+      </attributes>
+      <note><rest measure="yes"/><duration>4</duration><voice>1</voice></note>
+    </measure>
+    <measure number="1">
+      <note><pitch><step>G</step><octave>3</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note>
+    </measure>
+  </part>
+</score-partwise>"""
+
+        # Equivalent 2-part encoding with empty m0 in P2
+        multipart_empty_xml = multipart_fullrest_xml.replace(
+            '<note><rest measure="yes"/><duration>4</duration><voice>1</voice></note>',
+            "",
+        )
+
+        # Pred that omits implicit="yes" and pads P1 pickup with 3/4 trailing rest
+        pred_padded_xml = multipart_fullrest_xml.replace(' implicit="yes"', "").replace(
+            '<note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>',
+            '<note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>'
+            '<note><rest/><duration>3</duration><voice>1</voice><type>half</type><dot/></note>',
+        )
+
+        sc_grand = parse_musicxml(grand_xml)
+        sc_mp_rest = parse_musicxml(multipart_fullrest_xml)
+        sc_mp_empty = parse_musicxml(multipart_empty_xml)
+        sc_pred_pad = parse_musicxml(pred_padded_xml)
+
+        ev_grand = _extract_sounding_events(sc_grand)
+        self.assertEqual(_extract_sounding_events(sc_mp_rest), ev_grand)
+        self.assertEqual(_extract_sounding_events(sc_mp_empty), ev_grand)
+        c_grand, n_grand = _extract_sounding_event_counts(sc_grand)
+        c_mp_rest, n_mp_rest = _extract_sounding_event_counts(sc_mp_rest)
+        self.assertEqual((c_mp_rest, n_mp_rest), (c_grand, n_grand))
+
+        res_cross = align_and_score_cer(sc_mp_rest, sc_grand)
+        self.assertAlmostEqual(res_cross.s_play, 1.0, places=6)
+        res_padded = align_and_score_cer(sc_pred_pad, sc_mp_empty)
+        self.assertAlmostEqual(res_padded.s_play, 1.0, places=6)
+        res_padded_grand = align_and_score_cer(sc_pred_pad, sc_grand)
+        self.assertAlmostEqual(res_padded_grand.s_play, 1.0, places=6)
+
+    def test_cli_empty_json_requires_has_music_false_and_collect_xml_dir_no_overwrite(self) -> None:
+        from omr_northstar.cli import _collect_xml_dir
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # 1. _collect_xml_dir preserves colliding stems (e.g. piece.musicxml + piece.xml)
+            xml_dir = root / "xmls"
+            xml_dir.mkdir()
+            (xml_dir / "piece.musicxml").write_text("<score-partwise/>", encoding="utf-8")
+            (xml_dir / "piece.xml").write_text("<score-partwise><part id='P2'/></score-partwise>", encoding="utf-8")
+            collected = _collect_xml_dir(xml_dir)
+            self.assertEqual(len(collected), 2)
+            self.assertIn("piece", collected)
+            self.assertIn("piece.xml", collected)
+
+            # 2. .empty.json sentinel missing "has_music" (e.g. {}) must be rejected as unparseable
+            gt_dir = root / "gt"
+            gt_dir.mkdir()
+            nc_xml = '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1"><part-list/><part id="P1"/></score-partwise>'
+            (gt_dir / "nc_bad.musicxml").write_text(nc_xml, encoding="utf-8")
+            (gt_dir / "nc_ok.musicxml").write_text(nc_xml, encoding="utf-8")
+            manifest = {
+                "schema_version": "1.0.0",
+                "benchmark_version": "1.0.0",
+                "split": "dev-v1",
+                "canary": "c",
+                "pages": [
+                    {"page_id": "nc_bad", "work_id": "w1", "domain": "CDR", "complexity_tier": "T0", "is_negative_control": True},
+                    {"page_id": "nc_ok", "work_id": "w2", "domain": "CDR", "complexity_tier": "T0", "is_negative_control": True},
+                ],
+            }
+            m_path = root / "manifest.json"
+            m_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+            pred_dir = root / "pred"
+            pred_dir.mkdir()
+            (pred_dir / "nc_bad.empty.json").write_text("{}", encoding="utf-8")
+            (pred_dir / "nc_ok.empty.json").write_text('{"has_music": false}', encoding="utf-8")
+            out_path = root / "report.json"
+
+            rc = cli_main(
+                [
+                    "eval-dir",
+                    "--manifest",
+                    str(m_path),
+                    "--pred-dir",
+                    str(pred_dir),
+                    "--out",
+                    str(out_path),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            rep = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertFalse(rep["nc_gate"]["nc_pass"])
+            self.assertEqual(rep["nc_gate"]["status"], "FAIL")
+            self.assertAlmostEqual(rep["nc_gate"]["nmhr"], 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()

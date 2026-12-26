@@ -41,6 +41,12 @@ LEGACY_PD_ALIASES: frozenset[str] = frozenset({"Public-Domain"})
 VALID_VISUAL_TIERS: frozenset[str] = frozenset({"E", "M", "H", "B"})
 VALID_VISUAL_SEVERITIES: frozenset[str] = frozenset({"V1", "V2", "V3", "V4"})
 VALID_ERAS: frozenset[str] = frozenset({"<=18c", "19c", "20c_21c"})
+VALID_ERA_SUB_BUCKETS: frozenset[str] = frozenset(
+    {"<=18c", "19c", "early_20c_1900_1959", "contemporary_1960_2026"}
+)
+VALID_DPI_BUCKETS: frozenset[str] = frozenset(
+    {"dpi_115_145", "dpi_150_185", "dpi_190_240", "dpi_250_300", "dpi_gt_300"}
+)
 VALID_PAIRED_PROTOCOLS: frozenset[str] = frozenset({"A", "B", "C", "D1", "D2", "D3", "E"})
 VALID_GT_VERIFICATION: frozenset[str] = frozenset(
     {"born_digital_canonical", "double_blind_human_adjudicated"}
@@ -187,6 +193,16 @@ def validate_page_records(
             if not isinstance(era, str) or era not in VALID_ERAS:
                 errors.append(f"{prefix}: invalid era {era!r}")
 
+        if "era_sub_bucket" in rec and rec["era_sub_bucket"] is not None:
+            esb = rec["era_sub_bucket"]
+            if not isinstance(esb, str) or esb not in VALID_ERA_SUB_BUCKETS:
+                errors.append(f"{prefix}: invalid era_sub_bucket {esb!r}")
+
+        if "dpi_bucket" in rec and rec["dpi_bucket"] is not None:
+            db = rec["dpi_bucket"]
+            if not isinstance(db, str) or db not in VALID_DPI_BUCKETS:
+                errors.append(f"{prefix}: invalid dpi_bucket {db!r}")
+
         if "capture_artifacts" in rec:
             ca = rec["capture_artifacts"]
             if not isinstance(ca, Sequence) or isinstance(ca, (str, bytes)):
@@ -260,6 +276,18 @@ def validate_page_records(
             ev = phot.get("illumination_gradient_ev")
             if not _is_number(ev) or float(ev) < 0.0:
                 errors.append(f"{prefix}: photometry.illumination_gradient_ev must be >= 0: {ev!r}")
+            if "bleed_through_alpha" in phot:
+                bta = phot["bleed_through_alpha"]
+                if not _is_number(bta) or not (0.0 <= float(bta) <= 1.0):
+                    errors.append(
+                        f"{prefix}: photometry.bleed_through_alpha out of [0, 1]: {bta!r}"
+                    )
+            if "specular_clip_area_pct" in phot:
+                scap = phot["specular_clip_area_pct"]
+                if not _is_number(scap) or not (0.0 <= float(scap) <= 100.0):
+                    errors.append(
+                        f"{prefix}: photometry.specular_clip_area_pct out of [0, 100]: {scap!r}"
+                    )
         elif "photometry" in rec:
             errors.append(f"{prefix}: photometry must be an object")
 
@@ -274,6 +302,12 @@ def validate_page_records(
             codec = opt.get("codec")
             if not isinstance(codec, str) or not codec.strip():
                 errors.append(f"{prefix}: optics_codec.codec must be a non-empty string, got {codec!r}")
+            if "quality_factor" in opt and opt["quality_factor"] is not None:
+                qf = opt["quality_factor"]
+                if not isinstance(qf, int) or isinstance(qf, bool) or not (1 <= qf <= 100):
+                    errors.append(
+                        f"{prefix}: optics_codec.quality_factor must be integer in [1, 100], got {qf!r}"
+                    )
         elif "optics_codec" in rec:
             errors.append(f"{prefix}: optics_codec must be an object")
 
@@ -285,6 +319,12 @@ def validate_page_records(
             gtv = prov.get("gt_verification")
             if not isinstance(gtv, str) or gtv not in VALID_GT_VERIFICATION:
                 errors.append(f"{prefix}: invalid provenance.gt_verification {gtv!r}")
+            if "human_agreement_f1" in prov and prov["human_agreement_f1"] is not None:
+                haf = prov["human_agreement_f1"]
+                if not _is_number(haf) or not (0.0 <= float(haf) <= 1.0):
+                    errors.append(
+                        f"{prefix}: provenance.human_agreement_f1 must be in [0, 1], got {haf!r}"
+                    )
         elif "provenance" in rec:
             errors.append(f"{prefix}: provenance must be an object")
 
@@ -644,8 +684,54 @@ def validate_report(report: Mapping[str, Any]) -> list[str]:
     # Layer 2
     l2 = report.get("layer2_matrix_and_deltas")
     if isinstance(l2, Mapping):
-        if not isinstance(l2.get("tier_domain_matrix"), Mapping):
+        tdm = l2.get("tier_domain_matrix")
+        if not isinstance(tdm, Mapping):
             errors.append("layer2_matrix_and_deltas.tier_domain_matrix: must be an object")
+        else:
+            for req_t in TIERS:
+                if req_t not in tdm:
+                    errors.append(
+                        f"layer2_matrix_and_deltas.tier_domain_matrix: missing tier '{req_t}'"
+                    )
+            for tk, row in tdm.items():
+                if tk not in TIERS:
+                    errors.append(
+                        f"layer2_matrix_and_deltas.tier_domain_matrix: unknown tier {tk!r}"
+                    )
+                    continue
+                row_prefix = f"layer2_matrix_and_deltas.tier_domain_matrix.{tk}"
+                if not isinstance(row, Mapping):
+                    errors.append(f"{row_prefix}: must be an object")
+                    continue
+                for req_d in DOMAINS:
+                    if req_d not in row:
+                        errors.append(f"{row_prefix}: missing domain '{req_d}'")
+                for dk, cell in row.items():
+                    if dk not in DOMAINS:
+                        errors.append(f"{row_prefix}: unknown domain {dk!r}")
+                        continue
+                    cell_prefix = f"{row_prefix}.{dk}"
+                    if not isinstance(cell, Mapping):
+                        errors.append(f"{cell_prefix}: must be an object")
+                        continue
+                    for req_cf in ("mean_q", "median_wfpp", "count"):
+                        if req_cf not in cell:
+                            errors.append(f"{cell_prefix}: missing required field '{req_cf}'")
+                    for extra_cf in cell:
+                        if extra_cf not in {"mean_q", "median_wfpp", "count"}:
+                            errors.append(f"{cell_prefix}: unknown field {extra_cf!r}")
+                    if "mean_q" in cell and cell["mean_q"] is not None:
+                        mq = cell["mean_q"]
+                        if not _is_number(mq) or not (0.0 <= float(mq) <= 100.0):
+                            errors.append(f"{cell_prefix}.mean_q: must be in [0, 100], got {mq!r}")
+                    if "median_wfpp" in cell and cell["median_wfpp"] is not None:
+                        mw = cell["median_wfpp"]
+                        if not _is_number(mw) or float(mw) < 0.0:
+                            errors.append(f"{cell_prefix}.median_wfpp: must be >= 0, got {mw!r}")
+                    if "count" in cell:
+                        cnt = cell["count"]
+                        if not isinstance(cnt, int) or isinstance(cnt, bool) or cnt < 0:
+                            errors.append(f"{cell_prefix}.count: must be integer >= 0, got {cnt!r}")
         pd = l2.get("paired_deltas")
         if not isinstance(pd, Mapping):
             errors.append("layer2_matrix_and_deltas.paired_deltas: must be an object")
@@ -691,26 +777,69 @@ def validate_report(report: Mapping[str, Any]) -> list[str]:
     elif "layer3_error_taxonomy" in report:
         errors.append("report: layer3_error_taxonomy must be an object")
 
+    def _validate_page_summary_list(items: Any, field_prefix: str) -> None:
+        if not isinstance(items, Sequence) or isinstance(items, (str, bytes)):
+            errors.append(f"{field_prefix}: must be a list")
+            return
+        for i, item in enumerate(items):
+            ip = f"{field_prefix}[{i}]"
+            if not isinstance(item, Mapping):
+                errors.append(f"{ip}: must be an object")
+                continue
+            for req in ("page_id", "domain", "q_score", "wfpp", "catastrophic_failure"):
+                if req not in item:
+                    errors.append(f"{ip}: missing '{req}'")
+            if "page_id" in item:
+                ipid = item["page_id"]
+                if not isinstance(ipid, str) or not ipid.strip():
+                    errors.append(f"{ip}.page_id: must be a non-empty string, got {ipid!r}")
+            if "work_id" in item:
+                iwid = item["work_id"]
+                if not isinstance(iwid, str) or not iwid.strip():
+                    errors.append(f"{ip}.work_id: must be a non-empty string, got {iwid!r}")
+            item_dom = item.get("domain")
+            if not isinstance(item_dom, str) or item_dom not in DOMAINS:
+                errors.append(f"{ip}: invalid domain {item_dom!r}")
+            if "tier" in item:
+                item_tier = item["tier"]
+                if not isinstance(item_tier, str) or item_tier not in TIERS:
+                    errors.append(f"{ip}: invalid tier {item_tier!r}")
+            if "q_score" in item:
+                qs = item["q_score"]
+                if not _is_number(qs) or not (0.0 <= float(qs) <= 100.0):
+                    errors.append(f"{ip}.q_score: must be finite in [0, 100], got {qs!r}")
+            if "wfpp" in item:
+                wf = item["wfpp"]
+                if not _is_number(wf) or float(wf) < 0.0:
+                    errors.append(f"{ip}.wfpp: must be finite >= 0, got {wf!r}")
+            if "ntsr" in item:
+                nt = item["ntsr"]
+                if not _is_number(nt) or float(nt) > 1.0:
+                    errors.append(f"{ip}.ntsr: must be finite <= 1, got {nt!r}")
+            if "catastrophic_failure" in item and not isinstance(item["catastrophic_failure"], bool):
+                errors.append(
+                    f"{ip}.catastrophic_failure: must be boolean, got {item['catastrophic_failure']!r}"
+                )
+            if "cf_reasons" in item:
+                cfr = item["cf_reasons"]
+                if not isinstance(cfr, Sequence) or isinstance(cfr, (str, bytes)):
+                    errors.append(f"{ip}.cf_reasons: must be a list")
+                else:
+                    for r_idx, r_val in enumerate(cfr):
+                        if not isinstance(r_val, str):
+                            errors.append(
+                                f"{ip}.cf_reasons[{r_idx}]: must be a string, got {r_val!r}"
+                            )
+
     # Layer 4
     l4 = report.get("layer4_forensic_pack")
     if isinstance(l4, Mapping):
         for roster in ("worst_pages", "best_pages"):
-            items = l4.get(roster)
-            if not isinstance(items, Sequence) or isinstance(items, (str, bytes)):
-                errors.append(f"layer4_forensic_pack.{roster}: must be a list")
-            else:
-                for i, item in enumerate(items):
-                    if not isinstance(item, Mapping):
-                        errors.append(f"layer4_forensic_pack.{roster}[{i}]: must be an object")
-                        continue
-                    for req in ("page_id", "domain", "q_score", "wfpp", "catastrophic_failure"):
-                        if req not in item:
-                            errors.append(f"layer4_forensic_pack.{roster}[{i}]: missing '{req}'")
-                    item_dom = item.get("domain")
-                    if not isinstance(item_dom, str) or item_dom not in DOMAINS:
-                        errors.append(
-                            f"layer4_forensic_pack.{roster}[{i}]: invalid domain {item_dom!r}"
-                        )
+            _validate_page_summary_list(l4.get(roster), f"layer4_forensic_pack.{roster}")
+        if "per_page_scores" in l4:
+            _validate_page_summary_list(
+                l4["per_page_scores"], "layer4_forensic_pack.per_page_scores"
+            )
         if "cfr_by_reason" in l4:
             cbr = l4["cfr_by_reason"]
             if not isinstance(cbr, Mapping):
@@ -784,6 +913,9 @@ def validate_report(report: Mapping[str, Any]) -> list[str]:
                                     )
     elif "layer4_forensic_pack" in report:
         errors.append("report: layer4_forensic_pack must be an object")
+
+    if "per_page_scores" in report:
+        _validate_page_summary_list(report["per_page_scores"], "per_page_scores")
 
     # Top-level Negative-Control Gate (v0.3)
     if "nc_gate" in report:

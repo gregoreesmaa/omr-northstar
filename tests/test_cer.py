@@ -1450,6 +1450,45 @@ class TestCERBugFixesAndInvariants(unittest.TestCase):
         self.assertAlmostEqual(pm_oracle.text_words_f1, 1.0)
         self.assertAlmostEqual(pm_oracle.text_rehearsal_f1, 1.0)
 
+    def test_prune_empty_gt_parts_filters_non_system_words_and_barline_keeps_repeat(self) -> None:
+        from omr_northstar.cer import _prune_empty_gt_parts
+
+        attrs = "<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>"
+        gt_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1">'
+            "<part-list>"
+            '<score-part id="P1"><part-name>Flute</part-name></score-part>'
+            '<score-part id="P2"><part-name>Violin</part-name></score-part>'
+            "</part-list>"
+            '<part id="P1">'
+            '<measure number="1">'
+            + attrs
+            + '<direction><direction-type><words>dolce espressivo</words></direction-type></direction>'
+            + '<direction><direction-type><words>Allegro</words></direction-type></direction>'
+            + "<note><rest/><duration>4</duration><voice>1</voice></note>"
+            + "</measure>"
+            "</part>"
+            '<part id="P2">'
+            '<measure number="1">'
+            + attrs
+            + '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>'
+            + '<barline location="left"><ending type="start" number="1"/></barline>'
+            + '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline>'
+            + '<barline location="right"><bar-style>light-heavy</bar-style></barline>'
+            + _note_xml("C", 5, 4)
+            + "</measure>"
+            "</part>"
+            "</score-partwise>"
+        )
+        pruned = _prune_empty_gt_parts(parse_musicxml(gt_xml))
+        self.assertEqual(pruned.parts, ("P2",))
+        m1 = pruned.measures[0]
+        words_vals = [d.value for d in m1.directions if d.kind == "words"]
+        self.assertIn("Allegro", words_vals)
+        self.assertNotIn("dolce espressivo", words_vals)
+        self.assertEqual(m1.barline_left, "repeat-start")
+        self.assertEqual(m1.barline_right, "repeat-end")
+
 
 if __name__ == "__main__":
     unittest.main()

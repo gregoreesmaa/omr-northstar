@@ -14,6 +14,8 @@ from collections import defaultdict
 from fractions import Fraction
 from typing import Any, Mapping
 
+from .cer import _timewise_to_partwise
+
 DEFAULT_SCRUB_SALT = "OMR_NS_V1_BLIND_SCRUB"
 
 _STEP_TO_SEMITONE: dict[str, int] = {
@@ -86,6 +88,8 @@ def _parse_alter(text: str | None) -> int:
 def _extract_voice_note_streams(musicxml_str: str) -> list[list[tuple[Fraction, int]]]:
     """Extract ordered skyline (onset_beats, midi_pitch) streams per (part, staff, voice)."""
     root = ET.fromstring(musicxml_str)
+    if _strip_ns(root.tag) == "score-timewise":
+        root = _timewise_to_partwise(root)
     streams: list[list[tuple[Fraction, int]]] = []
 
     for part in _iter_children(root, "part"):

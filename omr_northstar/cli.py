@@ -10,6 +10,7 @@ import os
 import pathlib
 import sys
 from typing import Any, Mapping, Sequence
+import xml.etree.ElementTree as ET
 
 from .cer import (
     _collect_score_metadata_buckets,
@@ -134,6 +135,8 @@ def format_scorecard(report: dict[str, Any]) -> str:
         val = pd.get(key)
         sval = f"{val:+.2f}" if val is not None else "N/A"
         lines.append(f"  {key:18s}: {sval}")
+    if pd.get("delta_hwm_photo") is not None:
+        lines.append(f"  {'delta_hwm_photo':18s}: {pd['delta_hwm_photo']:+.2f}")
 
     lines.append("")
     lines.append("--- Layer 4: Worst Pages (Top 5) ---")
@@ -471,7 +474,7 @@ def _eval_single_page_task(
             gt_tc = gt_defaults["gt_tc"]
             if pred_kind == "empty_json":
                 sentinel = json.loads(pred_path.read_text(encoding="utf-8-sig"))
-                if not isinstance(sentinel, Mapping) or sentinel.get("has_music", False) is not False:
+                if not isinstance(sentinel, Mapping) or sentinel.get("has_music") is not False:
                     raise ValueError(f"Invalid .empty.json sentinel: {pred_path}")
             if effective_nc:
                 return PageMetrics(
@@ -754,7 +757,13 @@ def _collect_xml_dir(directory: pathlib.Path) -> dict[str, str]:
             continue
         low = p.name.lower()
         if low.endswith((".musicxml", ".xml", ".mxl")):
-            xml_map[p.stem] = read_musicxml_text(p)
+            key = p.stem if p.stem not in xml_map else p.name
+            if key in xml_map:
+                idx = 2
+                while f"{p.name}#{idx}" in xml_map:
+                    idx += 1
+                key = f"{p.name}#{idx}"
+            xml_map[key] = read_musicxml_text(p)
     return xml_map
 
 
@@ -979,7 +988,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parsed = parser.parse_args(argv)
     try:
         return int(parsed.func(parsed))
-    except (OSError, json.JSONDecodeError, KeyError, ValueError, TypeError) as exc:
+    except (OSError, json.JSONDecodeError, KeyError, ValueError, TypeError, ET.ParseError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
