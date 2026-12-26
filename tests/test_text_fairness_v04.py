@@ -13,7 +13,9 @@ from fractions import Fraction
 import jsonschema
 
 from omr_northstar.cer import (
+    _clean_music_text,
     _norm_label,
+    _norm_text_for_cer,
     _soft_match_text_lists,
     align_and_score_cer,
     parse_musicxml,
@@ -877,6 +879,77 @@ class TestTextFairnessV04(unittest.TestCase):
         self.assertIsNone(pm_only_junk.text_words_f1)
         self.assertEqual(pm_only_junk.n_gt_text, 0)
         self.assertAlmostEqual(pm_only_junk.s_expr_text, 1.0)
+
+    def test_hyphen_stray_whitespace_normalization_preserves_spaced_dash(self) -> None:
+        """Normalize stray spaces adjacent to hyphens without collapsing spaced en-dashes."""
+        self.assertEqual(_clean_music_text("krö -"), "krö-")
+        self.assertEqual(_clean_music_text("schild -"), "schild-")
+        self.assertEqual(_clean_music_text("e -"), "e-")
+        self.assertEqual(_clean_music_text("le -"), "le-")
+        self.assertEqual(_clean_music_text("- le"), "-le")
+        self.assertEqual(_clean_music_text("- a -"), "-a-")
+        self.assertEqual(_clean_music_text("krö -nen"), "krö-nen")
+        self.assertEqual(_clean_music_text("krö- nen"), "krö-nen")
+        self.assertEqual(_clean_music_text("a - b"), "a - b")
+        self.assertEqual(_clean_music_text("a - b -"), "a - b-")
+        self.assertEqual(_norm_text_for_cer("Krö \u2013", is_words=True), "krö-")
+        self.assertEqual(_norm_text_for_cer("a \u2014 b", is_words=True), "a - b")
+
+        # End-to-end <words> matching: GT with trailing space before hyphen (or split <words>) vs Pred without space
+        gt_words_xml = _wrap_score(
+            f'<measure number="1">{_ATTRS_4_4}'
+            '<direction><direction-type><words>krö -</words></direction-type></direction>'
+            '<direction><direction-type><words>schild</words><words>-</words></direction-type><offset>1</offset></direction>'
+            '<direction><direction-type><words>e -</words></direction-type><offset>2</offset></direction>'
+            '<direction><direction-type><words>a - b</words></direction-type><offset>3</offset></direction>'
+            f"{_NOTE_C4_WHOLE}</measure>"
+        )
+        pred_words_xml = _wrap_score(
+            f'<measure number="1">{_ATTRS_4_4}'
+            '<direction><direction-type><words>krö-</words></direction-type></direction>'
+            '<direction><direction-type><words>schild-</words></direction-type><offset>1</offset></direction>'
+            '<direction><direction-type><words>e-</words></direction-type><offset>2</offset></direction>'
+            '<direction><direction-type><words>a - b</words></direction-type><offset>3</offset></direction>'
+            f"{_NOTE_C4_WHOLE}</measure>"
+        )
+        pm_words = score_musicxml_pair(
+            pred_words_xml, gt_words_xml, page_id="hyphen_words", work_id="w_hyph", domain="CDR"
+        )
+        self.assertAlmostEqual(pm_words.text_words_f1, 1.0)
+        self.assertAlmostEqual(pm_words.s_expr_text, 1.0)
+        self.assertAlmostEqual(pm_words.wfpp, 0.0)
+
+        # End-to-end <lyric> matching: stray space before/after hyphen in lyrics
+        gt_lyric_xml = _wrap_score(
+            f'<measure number="1">{_ATTRS_4_4}'
+            "<note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type>"
+            '<lyric number="1"><syllabic>end</syllabic><text>le -</text></lyric></note>'
+            "<note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type>"
+            '<lyric number="1"><syllabic>single</syllabic><text>krö -nen</text></lyric></note>'
+            "<note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type>"
+            '<lyric number="1"><syllabic>single</syllabic><text>e- le</text></lyric></note>'
+            "<note><pitch><step>F</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type>"
+            '<lyric number="1"><syllabic>single</syllabic><text>a - b</text></lyric></note>'
+            "</measure>"
+        )
+        pred_lyric_xml = _wrap_score(
+            f'<measure number="1">{_ATTRS_4_4}'
+            "<note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type>"
+            '<lyric number="1"><syllabic>end</syllabic><text>le-</text></lyric></note>'
+            "<note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type>"
+            '<lyric number="1"><text>krö-nen</text></lyric></note>'
+            "<note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type>"
+            '<lyric number="1"><text>e-le</text></lyric></note>'
+            "<note><pitch><step>F</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type>"
+            '<lyric number="1"><text>a - b</text></lyric></note>'
+            "</measure>"
+        )
+        pm_lyric = score_musicxml_pair(
+            pred_lyric_xml, gt_lyric_xml, page_id="hyphen_lyric", work_id="w_hyph", domain="CDR"
+        )
+        self.assertAlmostEqual(pm_lyric.text_lyric_f1, 1.0)
+        self.assertAlmostEqual(pm_lyric.s_expr_text, 1.0)
+        self.assertAlmostEqual(pm_lyric.wfpp, 0.0)
 
 
 if __name__ == "__main__":

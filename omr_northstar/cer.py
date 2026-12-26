@@ -315,6 +315,11 @@ _FB_ACC_MAP: dict[str, str] = {
 }
 
 
+_HYPHEN_STRAY_SPACE_RE = re.compile(
+    r"(?:^-\s+|\s+-$|(?<=\S)\s+-(?=\S)|(?<=\S)-\s+(?=\S))"
+)
+
+
 def _nfc(text: str) -> str:
     """Normalize textual annotations to Unicode NFC."""
     return unicodedata.normalize("NFC", text)
@@ -328,7 +333,10 @@ def _clean_music_text(text: str) -> str:
     s = s.replace("\u201c", '"').replace("\u201d", '"')
     s = s.replace("\u2013", "-").replace("\u2014", "-")
     s = s.replace("\U0001d10c", " coda ").replace("\U0001d10b", " segno ")
-    return " ".join(s.split())
+    s = " ".join(s.split())
+    if "-" in s:
+        s = _HYPHEN_STRAY_SPACE_RE.sub("-", s)
+    return s
 
 
 def _norm_text_for_cer(s: str, *, is_words: bool = False) -> str:
