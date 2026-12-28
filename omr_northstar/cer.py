@@ -1570,7 +1570,9 @@ def parse_musicxml(xml_str: str) -> CERScore:
                         line = _child_text(clef_el, "line", "2")
                         oct_chg_txt = _child_text(clef_el, "clef-octave-change")
                         oct_chg = _parse_int(oct_chg_txt, 0) if oct_chg_txt else 0
-                        clef_str = f"{sign}{line}({oct_chg:+d}o)" if oct_chg != 0 else f"{sign}{line}"
+                        # TAB <line> is a non-semantic placeholder in MusicXML 3.1 (string count lives in <staff-details><staff-lines>).
+                        clef_base = "TAB" if sign.upper() == "TAB" else f"{sign}{line}"
+                        clef_str = f"{clef_base}({oct_chg:+d}o)" if oct_chg != 0 else clef_base
                         prev_clef = staff_clefs.get(s_num)
                         if (
                             is_mid_context

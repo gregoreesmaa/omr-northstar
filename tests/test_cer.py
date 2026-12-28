@@ -1489,6 +1489,45 @@ class TestCERBugFixesAndInvariants(unittest.TestCase):
         self.assertEqual(m1.barline_left, "repeat-start")
         self.assertEqual(m1.barline_right, "repeat-end")
 
+    def test_tab_clef_ignores_non_semantic_line_while_pitched_clef_preserves_line(self) -> None:
+        """TAB clefs canonicalize without <line>; pitched clefs still distinguish <line>."""
+        def _score_with_clef(clef_xml: str) -> str:
+            return _wrap_partwise(
+                '<measure number="1">'
+                '<attributes><divisions>1</divisions>'
+                '<time><beats>4</beats><beat-type>4</beat-type></time>'
+                f"{clef_xml}"
+                "</attributes>"
+                + _note_xml("C", 4, 4)
+                + "</measure>"
+            )
+
+        tab_line6 = parse_musicxml(_score_with_clef("<clef><sign>TAB</sign><line>6</line></clef>"))
+        tab_line5 = parse_musicxml(_score_with_clef("<clef><sign>TAB</sign><line>5</line></clef>"))
+        self.assertEqual(tab_line6.measures[0].contexts[1].clef, "TAB")
+        self.assertEqual(tab_line5.measures[0].contexts[1].clef, "TAB")
+        res_tab = align_and_score_cer(tab_line6, tab_line5)
+        self.assertAlmostEqual(res_tab.a_state, 1.0)
+
+        tab_oct6 = parse_musicxml(
+            _score_with_clef("<clef><sign>TAB</sign><line>6</line><clef-octave-change>-1</clef-octave-change></clef>")
+        )
+        tab_oct5 = parse_musicxml(
+            _score_with_clef("<clef><sign>TAB</sign><line>5</line><clef-octave-change>-1</clef-octave-change></clef>")
+        )
+        self.assertEqual(tab_oct6.measures[0].contexts[1].clef, "TAB(-1o)")
+        self.assertEqual(tab_oct5.measures[0].contexts[1].clef, "TAB(-1o)")
+        res_tab_oct = align_and_score_cer(tab_oct6, tab_oct5)
+        self.assertAlmostEqual(res_tab_oct.a_state, 1.0)
+
+        g2 = parse_musicxml(_score_with_clef("<clef><sign>G</sign><line>2</line></clef>"))
+        g1 = parse_musicxml(_score_with_clef("<clef><sign>G</sign><line>1</line></clef>"))
+        self.assertEqual(g2.measures[0].contexts[1].clef, "G2")
+        self.assertEqual(g1.measures[0].contexts[1].clef, "G1")
+        self.assertNotEqual(g2.measures[0].contexts[1].clef, g1.measures[0].contexts[1].clef)
+        res_g = align_and_score_cer(g2, g1)
+        self.assertLess(res_g.a_state, 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
