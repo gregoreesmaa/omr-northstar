@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omr-northstar"
-version = "1.0.0"
+version = "1.0.1"
 description = "OMR-NorthStar: Unified North Star benchmark specification, JSON schemas, and deterministic reference scorer for Optical Music Recognition."
 readme = "README.md"
 license = { text = "MIT" }

@@ -1148,6 +1148,65 @@ class TestTextFairnessV04(unittest.TestCase):
                 pm_l = score_musicxml_pair(pred_l, gt_l, page_id="hl_p", work_id="w_hl", domain="CDR")
                 self.assertAlmostEqual(pm_l.text_lyric_f1, 1.0)
 
+    def test_non_visible_creator_provenance_filter(self) -> None:
+        """Skip non-visible XML provenance <creator> types while keeping visible roles."""
+        non_visible = (
+            "electronicEditor",
+            "electronicEncoder",
+            "originalDocumentOwner",
+            "firstPublisher",
+            "engraver",
+            "encoder",
+            "software",
+            "transcriber",
+        )
+        creator_tags = [
+            f'<creator type="{role}">Hidden Provenance {idx}</creator>'
+            for idx, role in enumerate(non_visible)
+        ] + [
+            "<creator>Anonymous Unattributed</creator>",
+            '<creator type="composer">NorthStar Eval-Only Procedural (CC0-1.0)</creator>',
+            '<creator type="lyricist">Visible Lyricist</creator>',
+            '<creator type="arranger">Visible Arranger</creator>',
+            '<creator type="poet">Visible Poet</creator>',
+            '<creator type="translator">Visible Translator</creator>',
+        ]
+        xml = _wrap_score(
+            f'<measure number="1">{_ATTRS_4_4}{_NOTE_C4_WHOLE}</measure>',
+            header_xml=f"<identification>{''.join(creator_tags)}</identification>",
+        )
+        parsed = parse_musicxml(xml)
+        self.assertEqual(
+            parsed.page_metadata.authors,
+            [
+                "Anonymous Unattributed",
+                "NorthStar Eval-Only Procedural (CC0-1.0)",
+                "Visible Lyricist",
+                "Visible Arranger",
+                "Visible Poet",
+                "Visible Translator",
+            ],
+        )
+        pm_oracle = score_musicxml_pair(xml, xml, page_id="cr_oracle", work_id="w_cr", domain="CDR")
+        self.assertAlmostEqual(pm_oracle.meta_author_f1, 1.0)
+
+        # Pred with only visible authors (no XML provenance tags) achieves 1.0 meta_author_f1
+        pred_visible_only = _wrap_score(
+            f'<measure number="1">{_ATTRS_4_4}{_NOTE_C4_WHOLE}</measure>',
+            header_xml=(
+                "<identification>"
+                "<creator>Anonymous Unattributed</creator>"
+                '<creator type="composer">NorthStar Eval-Only Procedural (CC0-1.0)</creator>'
+                '<creator type="lyricist">Visible Lyricist</creator>'
+                '<creator type="arranger">Visible Arranger</creator>'
+                '<creator type="poet">Visible Poet</creator>'
+                '<creator type="translator">Visible Translator</creator>'
+                "</identification>"
+            ),
+        )
+        pm_fair = score_musicxml_pair(pred_visible_only, xml, page_id="cr_fair", work_id="w_cr", domain="CDR")
+        self.assertAlmostEqual(pm_fair.meta_author_f1, 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

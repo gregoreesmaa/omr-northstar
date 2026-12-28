@@ -3,6 +3,15 @@
 All notable changes to **OMR-NorthStar** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-28
+
+### Fixed
+- **Symmetric split-bar `s_play` parity (`cer.py`)**: Added the symmetric branch in `align_and_score_cer()` so when a prediction emits a partial `implicit="yes"` bar (`p_is_partial` with `0 < p_eff_act < g_len`) matching a rest-padded GT bar (`bool(mg.rests)` and all non-grace GT notes ending within `p_eff_act`), `forced_pred_lens` aligns the predicted measure's unrolled length to `g_len` instead of phase-shifting all subsequent bars. `Oracle GT == 1.0` remains strictly invariant.
+- **Non-visible XML provenance `<creator type="...">` filter (`cer.py`)**: Skipped non-visible MusicXML/MEI provenance `<creator>` types (`electronicEditor`, `electronicEncoder`, `originalDocumentOwner`, `firstPublisher`, `engraver`, `encoder`, `software`, `transcriber`), while preserving visible author roles (`""`, `composer`, `lyricist`, `arranger`, `poet`, `translator`) and procedural attribution (`NorthStar Eval-Only Procedural (CC0-1.0)` with `type="composer"`).
+
+### Notes
+- **Historical comparison note**: `scorer_version` is bumped from `1.0.0` to `1.0.1`. Because `1.0.1` fixes split-bar `s_play` phase-shift penalties and removes non-visible XML provenance `<creator>` penalties in `meta_author_f1`, `1.0.1` scores on pages with rest-padded split bars or XML encoder/engraver tags are not strictly comparable to `1.0.0` runs; re-score baselines with `1.0.1` for apples-to-apples comparisons.
+
 ## [0.3.1-local-pack] - 2026-12-18
 
 ### Changed

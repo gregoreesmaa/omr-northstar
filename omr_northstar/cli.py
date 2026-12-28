@@ -12,6 +12,7 @@ import sys
 from typing import Any, Mapping, Sequence
 import xml.etree.ElementTree as ET
 
+from . import __version__
 from .cer import (
     _collect_score_metadata_buckets,
     _count_gt_text_direction_counts,
@@ -720,7 +721,7 @@ def _cmd_eval_dir(args: argparse.Namespace) -> int:
         allow_empty_nc=args.allow_empty_nc,
         provenance={
             "manifest_sha256": manifest_sha256,
-            "scorer_version": "1.0.0",
+            "scorer_version": __version__,
             "seed": args.seed,
         },
     )

@@ -463,6 +463,19 @@ _BOILERPLATE_AUTHOR_TOOLS: frozenset[str] = frozenset(
 _BOILERPLATE_AUTHOR_TOOL_RE = re.compile(
     r"^(?:music21|musescore|lilypond|verovio|finale|sibelius|dorico)(?:[\s/\-_]+v?\d.*)?$"
 )
+# Non-visible XML provenance <creator type="..."> roles (never printed on score pages)
+_NON_VISIBLE_CREATOR_TYPES: frozenset[str] = frozenset(
+    {
+        "electroniceditor",
+        "electronicencoder",
+        "originaldocumentowner",
+        "firstpublisher",
+        "engraver",
+        "encoder",
+        "software",
+        "transcriber",
+    }
+)
 _BOILERPLATE_COPYRIGHTS: frozenset[str] = frozenset(
     {
         "©",
@@ -1173,8 +1186,12 @@ def parse_musicxml(xml_str: str) -> CERScore:
     ident_el = _find_child(root, "identification")
     if ident_el is not None:
         for cr_el in _iter_children(ident_el, "creator"):
-            if not _is_print_object_no(cr_el):
-                _add_page_meta("author", "".join(cr_el.itertext()))
+            if _is_print_object_no(cr_el):
+                continue
+            cr_type = re.sub(r"[\s\-_]+", "", _nfc(cr_el.attrib.get("type", "")).lower())
+            if cr_type in _NON_VISIBLE_CREATOR_TYPES:
+                continue
+            _add_page_meta("author", "".join(cr_el.itertext()))
         for r_el in _iter_children(ident_el, "rights"):
             if not _is_print_object_no(r_el):
                 _add_page_meta("copyright", "".join(r_el.itertext()))
@@ -3085,12 +3102,23 @@ def _resolve_effective_measure_length(
 def _extract_sounding_event_counts(
     score: CERScore,
     forced_measure_lens: Mapping[tuple[str, int], Fraction] | None = None,
+    timing: tuple[
+        dict[tuple[str, int], Fraction],
+        dict[tuple[str, int], Fraction],
+        dict[tuple[str, int], Fraction],
+        dict[tuple[str, int], bool],
+        dict[str, int],
+        dict[int, Fraction],
+        dict[int, bool],
+    ]
+    | None = None,
 ) -> tuple[dict[tuple[int, int, int, int, int], int], int]:
     """Fast internal variant of _extract_sounding_events using 5-int tuple keys."""
     events: dict[tuple[int, int, int, int, int], int] = {}
     total_events = 0
 
-    timing = _compute_synchronized_measure_timing(score)
+    if timing is None:
+        timing = _compute_synchronized_measure_timing(score)
 
     part_offset: dict[str, Fraction] = {}
     notes_by_base: dict[str, list[tuple[Fraction, int, CERNote]]] = defaultdict(list)
@@ -4707,12 +4735,18 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     s_expr_text = layer_f1s.get("text", 1.0)
 
     # S_play: unrolled sounding MIDI-event F1 (resolving ties).
-    # For Bucket-A parity on GT-implicit/partial pickup bars where a prediction
-    # pads the pickup bar with trailing rests to full nominal length, align the
-    # predicted bar's unrolled length to the GT partial bar length when all
-    # predicted notes finish within the GT partial bar duration.
+    # For Bucket-A parity on GT-implicit/partial pickup or split bars where a
+    # prediction pads the partial bar with trailing rests to full nominal
+    # length (or symmetrically, GT pads a split/partial bar with rests while
+    # prediction emits an implicit partial bar), align the predicted bar's
+    # unrolled length to GT when all sounding notes finish within the shorter
+    # partial duration.
     gt_timing = _compute_synchronized_measure_timing(gt_eff)
-    forced_pred_lens: dict[tuple[str, int], Fraction] = {}
+    pred_timing = _compute_synchronized_measure_timing(pred_eff)
+    pred_staves_by_base_idx: dict[tuple[str, int], list[str]] = defaultdict(list)
+    for m in pred_eff.measures:
+        pred_staves_by_base_idx[(_base_part_id(m.part_id), m.index)].append(m.part_id)
+    forced_cands_by_base_idx: dict[tuple[str, int], list[Fraction | None]] = defaultdict(list)
     for p_i, g_i in alignment:
         if p_i is None or g_i is None:
             continue
@@ -4720,19 +4754,40 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
         mg = gt_eff.measures[g_i]
         g_bpid = _base_part_id(mg.part_id)
         g_nom = gt_timing[0][(g_bpid, mg.index)]
-        _, g_is_partial, g_eff_act = _resolve_effective_measure_length(mg, g_bpid, *gt_timing)
+        g_len, g_is_partial, g_eff_act = _resolve_effective_measure_length(mg, g_bpid, *gt_timing)
+        p_bpid = _base_part_id(mp.part_id)
+        _, p_is_partial, p_eff_act = _resolve_effective_measure_length(mp, p_bpid, *pred_timing)
+        cand_len: Fraction | None = None
         if g_is_partial and _FRAC_ZERO < g_eff_act < g_nom:
             p_note_end = max(
                 (n.onset + n.duration for n in mp.notes if not n.grace),
                 default=_FRAC_ZERO,
             )
             if p_note_end <= g_eff_act:
-                forced_pred_lens[(mp.part_id, mp.index)] = g_eff_act
+                cand_len = g_eff_act
+        elif p_is_partial and _FRAC_ZERO < p_eff_act < g_len and bool(mg.rests):
+            g_note_end = max(
+                (n.onset + n.duration for n in mg.notes if not n.grace),
+                default=_FRAC_ZERO,
+            )
+            if g_note_end <= p_eff_act:
+                cand_len = g_len
+        forced_cands_by_base_idx[(p_bpid, mp.index)].append(cand_len)
+
+    forced_pred_lens: dict[tuple[str, int], Fraction] = {}
+    for (p_bpid, m_idx), cands in forced_cands_by_base_idx.items():
+        staves = pred_staves_by_base_idx.get((p_bpid, m_idx), ())
+        if staves and len(cands) == len(staves) and all(c is not None for c in cands):
+            unique_lens = {c for c in cands if c is not None}
+            if len(unique_lens) == 1:
+                forced_len = next(iter(unique_lens))
+                for pid in staves:
+                    forced_pred_lens[(pid, m_idx)] = forced_len
 
     play_pred, n_play_pred = _extract_sounding_event_counts(
-        pred_eff, forced_measure_lens=forced_pred_lens or None
+        pred_eff, forced_measure_lens=forced_pred_lens or None, timing=pred_timing
     )
-    play_gt, n_play_gt = _extract_sounding_event_counts(gt_eff)
+    play_gt, n_play_gt = _extract_sounding_event_counts(gt_eff, timing=gt_timing)
     play_matched = _multiset_intersection_size(play_pred, play_gt)
     s_play = _f1_from_counts(play_matched, n_play_pred, n_play_gt)
 

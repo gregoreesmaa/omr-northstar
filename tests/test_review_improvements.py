@@ -739,6 +739,242 @@ class TestEvalDirAndDecontamCLI(unittest.TestCase):
             self.assertFalse(rep["nc_gate"]["nc_pass"])
             self.assertEqual(rep["nc_gate"]["status"], "FAIL")
             self.assertAlmostEqual(rep["nc_gate"]["nmhr"], 0.5)
+            self.assertEqual(rep["provenance"]["scorer_version"], "1.0.1")
+
+    def test_symmetric_split_bar_s_play_and_oracle_gt_invariant(self) -> None:
+        """Symmetric s_play parity when GT pads a split/partial bar with rests while Pred is implicit."""
+        import omr_northstar
+        from omr_northstar import align_and_score_cer, parse_musicxml
+
+        self.assertEqual(omr_northstar.__version__, "1.0.1")
+
+        # GT pads pickup bar m0 with a trailing 3/4 rest (full 4/4 nominal length), followed by m1 whole note
+        gt_padded_pickup = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="0">
+      <attributes>
+        <divisions>1</divisions><key><fifths>0</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>
+      <note><rest/><duration>3</duration><voice>1</voice><type>half</type><dot/></note>
+    </measure>
+    <measure number="1">
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note>
+    </measure>
+  </part>
+</score-partwise>"""
+
+        # Pred emits an implicit="yes" 1/4 pickup bar m0 without trailing rest, followed by m1 whole note
+        pred_implicit_pickup = gt_padded_pickup.replace('<measure number="0">', '<measure number="0" implicit="yes">').replace(
+            '<note><rest/><duration>3</duration><voice>1</voice><type>half</type><dot/></note>',
+            "",
+        )
+
+        sc_gt = parse_musicxml(gt_padded_pickup)
+        sc_pred = parse_musicxml(pred_implicit_pickup)
+
+        # Oracle GT == 1.0 strictly invariant for both representations
+        self.assertAlmostEqual(align_and_score_cer(sc_gt, sc_gt).s_play, 1.0, places=6)
+        self.assertAlmostEqual(align_and_score_cer(sc_pred, sc_pred).s_play, 1.0, places=6)
+
+        # Symmetric split-bar fix aligns Pred m0 length to GT g_len so m1 does not phase-shift
+        res_sym = align_and_score_cer(sc_pred, sc_gt)
+        self.assertAlmostEqual(res_sym.s_play, 1.0, places=6)
+
+        # Mid-score split bar: GT has 1/4 note + 3/4 rest in m1 (bar 1), Pred has implicit="yes" 1/4 note in m1, then m2
+        gt_split_mid = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Violin</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>1</divisions><key><fifths>0</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <note><pitch><step>E</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>
+      <note><rest/><duration>3</duration><voice>1</voice><type>half</type><dot/></note>
+    </measure>
+    <measure number="2">
+      <note><pitch><step>F</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note>
+    </measure>
+  </part>
+</score-partwise>"""
+        pred_split_mid = gt_split_mid.replace('<measure number="1">', '<measure number="1" implicit="yes">').replace(
+            '<note><rest/><duration>3</duration><voice>1</voice><type>half</type><dot/></note>',
+            "",
+        )
+        res_mid = align_and_score_cer(parse_musicxml(pred_split_mid), parse_musicxml(gt_split_mid))
+        self.assertAlmostEqual(res_mid.s_play, 1.0, places=6)
+        self.assertAlmostEqual(align_and_score_cer(parse_musicxml(gt_split_mid), parse_musicxml(gt_split_mid)).s_play, 1.0, places=6)
+
+        # Negative check: if GT has a note AFTER p_eff_act (at beat 2), Pred omitting it must NOT get s_play == 1.0
+        gt_note_after_rest = gt_padded_pickup.replace(
+            '<note><rest/><duration>3</duration><voice>1</voice><type>half</type><dot/></note>',
+            '<note><rest/><duration>1</duration><voice>1</voice><type>quarter</type></note>'
+            '<note><pitch><step>G</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>half</type></note>',
+        )
+        res_miss = align_and_score_cer(sc_pred, parse_musicxml(gt_note_after_rest))
+        self.assertLess(res_miss.s_play, 1.0)
+
+    def test_forced_pred_lens_requires_all_staves_of_piano_base_part(self) -> None:
+        """2-staff Piano where RH fails guard and LH passes must force NEITHER staff (no desync)."""
+        from omr_northstar import align_and_score_cer, parse_musicxml
+
+        gt_piano_pickup = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="0" implicit="yes">
+      <attributes>
+        <divisions>1</divisions><key><fifths>0</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <staves>2</staves>
+        <clef number="1"><sign>G</sign><line>2</line></clef>
+        <clef number="2"><sign>F</sign><line>4</line></clef>
+      </attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+      <backup><duration>1</duration></backup>
+      <note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><voice>2</voice><type>quarter</type><staff>2</staff></note>
+    </measure>
+    <measure number="1">
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <backup><duration>4</duration></backup>
+      <note><pitch><step>D</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff></note>
+    </measure>
+  </part>
+</score-partwise>"""
+
+        # Pred omits implicit="yes" and pads m0 to 4/4:
+        # RH (staff 1) has extra note E5 at beat 1 (fails p_note_end <= 1 guard),
+        # LH (staff 2) has only C3 at beat 0 + 3/4 rest (passes p_note_end <= 1 guard).
+        # Because RH fails, neither P1_s1 nor P1_s2 may be forced (both stay 4/4 in m0):
+        # matched = 2 (C5@0, C3@0), n_pred = 5, n_gt = 4 -> s_play == 4/9 (not 6/9).
+        pred_piano_desync_risk = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="0">
+      <attributes>
+        <divisions>1</divisions><key><fifths>0</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <staves>2</staves>
+        <clef number="1"><sign>G</sign><line>2</line></clef>
+        <clef number="2"><sign>F</sign><line>4</line></clef>
+      </attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+      <note><pitch><step>E</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>half</type><staff>1</staff></note>
+      <note><rest/><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+      <backup><duration>4</duration></backup>
+      <note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><voice>2</voice><type>quarter</type><staff>2</staff></note>
+      <note><rest/><duration>3</duration><voice>2</voice><type>half</type><dot/><staff>2</staff></note>
+    </measure>
+    <measure number="1">
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <backup><duration>4</duration></backup>
+      <note><pitch><step>D</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff></note>
+    </measure>
+  </part>
+</score-partwise>"""
+
+        res = align_and_score_cer(parse_musicxml(pred_piano_desync_risk), parse_musicxml(gt_piano_pickup))
+        self.assertAlmostEqual(res.s_play, 4.0 / 9.0, places=6)
+
+        # Control: when both RH and LH satisfy the guard, both staves are forced together -> s_play == 1.0.
+        pred_piano_both_pass = pred_piano_desync_risk.replace(
+            '<note><pitch><step>E</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>half</type><staff>1</staff></note>\n'
+            '      <note><rest/><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>',
+            '<note><rest/><duration>3</duration><voice>1</voice><type>half</type><dot/><staff>1</staff></note>',
+        )
+        self.assertNotEqual(pred_piano_both_pass, pred_piano_desync_risk)
+        res_both = align_and_score_cer(parse_musicxml(pred_piano_both_pass), parse_musicxml(gt_piano_pickup))
+        self.assertAlmostEqual(res_both.s_play, 1.0, places=6)
+
+    def test_forced_pred_lens_requires_all_sibling_staves_aligned(self) -> None:
+        from omr_northstar.cer import align_and_score_cer, parse_musicxml
+
+        # GT is single-staff P1 with a 1/4 pickup in m0 and whole note D5 in m1.
+        gt_single_staff = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Voice</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="0" implicit="yes">
+      <attributes>
+        <divisions>1</divisions><key><fifths>0</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>
+    </measure>
+    <measure number="1">
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note>
+    </measure>
+  </part>
+</score-partwise>"""
+
+        # Pred hallucinates a 2-staff grand staff under P1 (P1_s1 + P1_s2) and omits implicit="yes":
+        # P1_s1 aligns with GT P1, while P1_s2 is unaligned (g_i is None).
+        # Because P1_s2 is unaligned (len(cands) == 1 != len(staves) == 2),
+        # forced_pred_lens must NOT force P1_s1/P1_s2 m0 to 1/4:
+        # matched = 1 (C5@0), n_pred = 4, n_gt = 2 -> s_play == 2/6 == 1/3.
+        pred_extra_unaligned_staff = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Voice</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="0">
+      <attributes>
+        <divisions>1</divisions><key><fifths>0</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <staves>2</staves>
+        <clef number="1"><sign>G</sign><line>2</line></clef>
+        <clef number="2"><sign>F</sign><line>4</line></clef>
+      </attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+      <note><rest/><duration>3</duration><voice>1</voice><type>half</type><dot/><staff>1</staff></note>
+      <backup><duration>4</duration></backup>
+      <note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><voice>2</voice><type>quarter</type><staff>2</staff></note>
+      <note><rest/><duration>3</duration><voice>2</voice><type>half</type><dot/><staff>2</staff></note>
+    </measure>
+    <measure number="1">
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <backup><duration>4</duration></backup>
+      <note><pitch><step>D</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff></note>
+    </measure>
+  </part>
+</score-partwise>"""
+
+        res = align_and_score_cer(
+            parse_musicxml(pred_extra_unaligned_staff),
+            parse_musicxml(gt_single_staff),
+        )
+        self.assertAlmostEqual(res.s_play, 1.0 / 3.0, places=6)
+
+    def test_creator_type_normalizes_spaces_hyphens_and_underscores(self) -> None:
+        from omr_northstar.cer import parse_musicxml
+
+        xml = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <identification>
+    <creator type="composer">J. S. Bach</creator>
+    <creator type="electronic editor">Jane Doe</creator>
+    <creator type="original-document-owner">Archival Library</creator>
+    <creator type="first_publisher">Old Press</creator>
+    <creator type="Electronic-Encoder">AutoBot</creator>
+  </identification>
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note>
+    </measure>
+  </part>
+</score-partwise>"""
+        score = parse_musicxml(xml)
+        self.assertEqual(score.page_metadata.authors, ["J. S. Bach"])
 
 
 if __name__ == "__main__":
