@@ -77,8 +77,8 @@
       "all_sha16s": 542,
       "all_openscore_ids": 18,
       "all_rism_ids": 8,
-      "all_opus_catalog_keys": 76,
-      "all_pdmx_ids": 84,
+      "all_opus_catalog_keys": 78,
+      "all_pdmx_ids": 85,
       "all_gallica_arks": 4,
       "all_imslp_ids": 20,
       "all_nifc_stems": 8
@@ -683,9 +683,11 @@
     "hob3_35",
     "hob3_36",
     "k155",
+    "k155134a",
     "k387",
     "k417b",
     "k421",
+    "k421417b",
     "k458",
     "k464",
     "kv155",
@@ -820,7 +822,8 @@
     "ed6f34262c8bd016",
     "ef9cf93aee6a2239",
     "f1df85c41b66a81c",
-    "f8be0c591042cab1"
+    "f8be0c591042cab1",
+    "xml_d26181a28490e480"
   ],
   "all_gallica_arks": [
     "btv1b100760232",
@@ -13176,10 +13179,12 @@
       "source_paths": [
         "als-mozart-k155-2",
         "als-mozart-k155-2.png",
+        "greg_survey_12113164",
         "gt-p1-mozart-k155-2",
         "gt-p1-mozart-k155-2.musicxml",
         "gt/gt-p1-mozart-k155-2.musicxml",
-        "images/als-mozart-k155-2.png"
+        "images/als-mozart-k155-2.png",
+        "k155134a"
       ],
       "source_sha256": {
         "full": null,
@@ -13211,6 +13216,7 @@
       ],
       "opus_catalog_keys": [
         "k155",
+        "k155134a",
         "kv155"
       ],
       "title_trigrams": [
@@ -19175,10 +19181,12 @@
       "source_paths": [
         "cdr-mozart-k155-2",
         "cdr-mozart-k155-2.png",
+        "greg_survey_12113164",
         "gt-p1-mozart-k155-2",
         "gt-p1-mozart-k155-2.musicxml",
         "gt/gt-p1-mozart-k155-2.musicxml",
-        "images/cdr-mozart-k155-2.png"
+        "images/cdr-mozart-k155-2.png",
+        "k155134a"
       ],
       "source_sha256": {
         "full": null,
@@ -19210,6 +19218,7 @@
       ],
       "opus_catalog_keys": [
         "k155",
+        "k155134a",
         "kv155"
       ],
       "title_trigrams": [
@@ -23080,12 +23089,14 @@
       "work_id": "work-hw-mozart-k421",
       "category": "HWM",
       "source_paths": [
+        "greg_survey_7294793",
         "gt-p1-hw-mozart-k421",
         "gt-p1-hw-mozart-k421.musicxml",
         "gt/gt-p1-hw-mozart-k421.musicxml",
         "hwm-clean-hw-mozart-k421",
         "hwm-clean-hw-mozart-k421.png",
-        "images/hwm-clean-hw-mozart-k421.png"
+        "images/hwm-clean-hw-mozart-k421.png",
+        "k421417b"
       ],
       "source_sha256": {
         "full": null,
@@ -23122,6 +23133,7 @@
       "opus_catalog_keys": [
         "k417b",
         "k421",
+        "k421417b",
         "kv417b",
         "kv421",
         "op10"
@@ -25199,12 +25211,14 @@
       "work_id": "work-hw-mozart-k421",
       "category": "HWM",
       "source_paths": [
+        "greg_survey_7294793",
         "gt-p1-hw-mozart-k421",
         "gt-p1-hw-mozart-k421.musicxml",
         "gt/gt-p1-hw-mozart-k421.musicxml",
         "hwm-photo-hw-mozart-k421",
         "hwm-photo-hw-mozart-k421.png",
-        "images/hwm-photo-hw-mozart-k421.png"
+        "images/hwm-photo-hw-mozart-k421.png",
+        "k421417b"
       ],
       "source_sha256": {
         "full": null,
@@ -25241,6 +25255,7 @@
       "opus_catalog_keys": [
         "k417b",
         "k421",
+        "k421417b",
         "kv417b",
         "kv421",
         "op10"
@@ -29666,10 +29681,12 @@
       "work_id": "work-mozart-k155-2",
       "category": "RWP",
       "source_paths": [
+        "greg_survey_12113164",
         "gt-p1-mozart-k155-2",
         "gt-p1-mozart-k155-2.musicxml",
         "gt/gt-p1-mozart-k155-2.musicxml",
         "images/rwp-mozart-k155-2.png",
+        "k155134a",
         "rwp-mozart-k155-2",
         "rwp-mozart-k155-2.png"
       ],
@@ -29703,6 +29720,7 @@
       ],
       "opus_catalog_keys": [
         "k155",
+        "k155134a",
         "kv155"
       ],
       "title_trigrams": [
@@ -35667,10 +35685,12 @@
       "source_paths": [
         "als-mozart-k155-2",
         "als-mozart-k155-2.png",
+        "greg_survey_12113164",
         "gt-p1-mozart-k155-2",
         "gt-p1-mozart-k155-2.musicxml",
         "gt/gt-p1-mozart-k155-2.musicxml",
-        "images/als-mozart-k155-2.png"
+        "images/als-mozart-k155-2.png",
+        "k155134a"
       ],
       "source_sha256": {
         "full": null,
@@ -35702,6 +35722,7 @@
       ],
       "opus_catalog_keys": [
         "k155",
+        "k155134a",
         "kv155"
       ],
       "title_trigrams": [
@@ -39554,10 +39575,12 @@
       "source_paths": [
         "als03-mozart-k155-2",
         "als03-mozart-k155-2.jpg",
+        "greg_survey_12113164",
         "gt-p1-mozart-k155-2",
         "gt-p1-mozart-k155-2.musicxml",
         "gt/gt-p1-mozart-k155-2.musicxml",
-        "images/als03-mozart-k155-2.jpg"
+        "images/als03-mozart-k155-2.jpg",
+        "k155134a"
       ],
       "source_sha256": {
         "full": null,
@@ -39589,6 +39612,7 @@
       ],
       "opus_catalog_keys": [
         "k155",
+        "k155134a",
         "kv155"
       ],
       "title_trigrams": [
@@ -44744,10 +44768,12 @@
       "source_paths": [
         "cdr-mozart-k155-2",
         "cdr-mozart-k155-2.png",
+        "greg_survey_12113164",
         "gt-p1-mozart-k155-2",
         "gt-p1-mozart-k155-2.musicxml",
         "gt/gt-p1-mozart-k155-2.musicxml",
-        "images/cdr-mozart-k155-2.png"
+        "images/cdr-mozart-k155-2.png",
+        "k155134a"
       ],
       "source_sha256": {
         "full": null,
@@ -44779,6 +44805,7 @@
       ],
       "opus_catalog_keys": [
         "k155",
+        "k155134a",
         "kv155"
       ],
       "title_trigrams": [
@@ -51825,13 +51852,15 @@
       "source_paths": [
         "065-1-BR-002",
         "065-1-BR-002.musicxml",
+        "OTA3MjMwMzU",
         "cdr-v03-rep-octave-shift-03-sonata-g-minor",
         "cdr-v03-rep-octave-shift-03-sonata-g-minor.png",
         "gt-v03-rep-octave-shift-03-sonata-g-minor",
         "gt-v03-rep-octave-shift-03-sonata-g-minor.musicxml",
         "gt/gt-v03-rep-octave-shift-03-sonata-g-minor.musicxml",
         "images/cdr-v03-rep-octave-shift-03-sonata-g-minor.png",
-        "nifc_musicxml/chopin/065-1-BR-002.musicxml"
+        "nifc_musicxml/chopin/065-1-BR-002.musicxml",
+        "polona_OTA3MjMwMzU"
       ],
       "source_sha256": {
         "full": "10ff74b4778895b45b4322e3a5aad9037a5c91cda515579e234d689855ed047c",
@@ -52655,7 +52684,8 @@
         "gt-v03-rep-percussion-01-snare-right-above-left-b.musicxml",
         "gt/gt-v03-rep-percussion-01-snare-right-above-left-b.musicxml",
         "images/cdr-v03-rep-percussion-01-snare-right-above-left-b.png",
-        "scores/target_b_perc_tab_rare_clef/QmZQmBUuHXMii86R7b1UfotANJ49jb9rux7np6nBPJNtpf.mxl"
+        "scores/target_b_perc_tab_rare_clef/QmZQmBUuHXMii86R7b1UfotANJ49jb9rux7np6nBPJNtpf.mxl",
+        "xml_d26181a28490e480"
       ],
       "source_sha256": {
         "full": "126b0b209242a6e427d3c509f845a47217835bd3ffb72f3c1dabd04cf5ca7208",
@@ -52672,7 +52702,8 @@
       "openscore_ids": [],
       "pdmx_ids": [
         "126b0b209242a6e4",
-        "QmZQmBUuHXMii86R7b1UfotANJ49jb9rux7np6nBPJNtpf"
+        "QmZQmBUuHXMii86R7b1UfotANJ49jb9rux7np6nBPJNtpf",
+        "xml_d26181a28490e480"
       ],
       "rism_ids": [],
       "nifc_stems": [],
@@ -59038,12 +59069,14 @@
       "work_id": "work-hw-mozart-k421",
       "category": "HWM",
       "source_paths": [
+        "greg_survey_7294793",
         "gt-p1-hw-mozart-k421",
         "gt-p1-hw-mozart-k421.musicxml",
         "gt/gt-p1-hw-mozart-k421.musicxml",
         "hwm-clean-hw-mozart-k421",
         "hwm-clean-hw-mozart-k421.png",
-        "images/hwm-clean-hw-mozart-k421.png"
+        "images/hwm-clean-hw-mozart-k421.png",
+        "k421417b"
       ],
       "source_sha256": {
         "full": null,
@@ -59080,6 +59113,7 @@
       "opus_catalog_keys": [
         "k417b",
         "k421",
+        "k421417b",
         "kv417b",
         "kv421",
         "op10"
@@ -61157,12 +61191,14 @@
       "work_id": "work-hw-mozart-k421",
       "category": "HWM",
       "source_paths": [
+        "greg_survey_7294793",
         "gt-p1-hw-mozart-k421",
         "gt-p1-hw-mozart-k421.musicxml",
         "gt/gt-p1-hw-mozart-k421.musicxml",
         "hwm-photo-hw-mozart-k421",
         "hwm-photo-hw-mozart-k421.png",
-        "images/hwm-photo-hw-mozart-k421.png"
+        "images/hwm-photo-hw-mozart-k421.png",
+        "k421417b"
       ],
       "source_sha256": {
         "full": null,
@@ -61199,6 +61235,7 @@
       "opus_catalog_keys": [
         "k417b",
         "k421",
+        "k421417b",
         "kv417b",
         "kv421",
         "op10"
@@ -66876,10 +66913,12 @@
       "work_id": "work-mozart-k155-2",
       "category": "RWP",
       "source_paths": [
+        "greg_survey_12113164",
         "gt-p1-mozart-k155-2",
         "gt-p1-mozart-k155-2.musicxml",
         "gt/gt-p1-mozart-k155-2.musicxml",
         "images/rwp-mozart-k155-2.png",
+        "k155134a",
         "rwp-mozart-k155-2",
         "rwp-mozart-k155-2.png"
       ],
@@ -66913,6 +66952,7 @@
       ],
       "opus_catalog_keys": [
         "k155",
+        "k155134a",
         "kv155"
       ],
       "title_trigrams": [
@@ -71706,11 +71746,13 @@
       "source_paths": [
         "065-1-BR-002",
         "065-1-BR-002.musicxml",
+        "OTA3MjMwMzU",
         "gt-v03-rep-octave-shift-03-sonata-g-minor",
         "gt-v03-rep-octave-shift-03-sonata-g-minor.musicxml",
         "gt/gt-v03-rep-octave-shift-03-sonata-g-minor.musicxml",
         "images/rwp-v03-rep-octave-shift-03-sonata-g-minor.jpg",
         "nifc_musicxml/chopin/065-1-BR-002.musicxml",
+        "polona_OTA3MjMwMzU",
         "rwp-v03-rep-octave-shift-03-sonata-g-minor",
         "rwp-v03-rep-octave-shift-03-sonata-g-minor.jpg"
       ],
@@ -72536,7 +72578,8 @@
         "images/rwp-v03-rep-percussion-01-snare-right-above-left-b.jpg",
         "rwp-v03-rep-percussion-01-snare-right-above-left-b",
         "rwp-v03-rep-percussion-01-snare-right-above-left-b.jpg",
-        "scores/target_b_perc_tab_rare_clef/QmZQmBUuHXMii86R7b1UfotANJ49jb9rux7np6nBPJNtpf.mxl"
+        "scores/target_b_perc_tab_rare_clef/QmZQmBUuHXMii86R7b1UfotANJ49jb9rux7np6nBPJNtpf.mxl",
+        "xml_d26181a28490e480"
       ],
       "source_sha256": {
         "full": "126b0b209242a6e427d3c509f845a47217835bd3ffb72f3c1dabd04cf5ca7208",
@@ -72553,7 +72596,8 @@
       "openscore_ids": [],
       "pdmx_ids": [
         "126b0b209242a6e4",
-        "QmZQmBUuHXMii86R7b1UfotANJ49jb9rux7np6nBPJNtpf"
+        "QmZQmBUuHXMii86R7b1UfotANJ49jb9rux7np6nBPJNtpf",
+        "xml_d26181a28490e480"
       ],
       "rism_ids": [],
       "nifc_stems": [],
@@ -76646,10 +76690,12 @@
       "work_id": "work-mozart-k155-2",
       "category": "RWP",
       "source_paths": [
+        "greg_survey_12113164",
         "gt-p1-mozart-k155-2",
         "gt-p1-mozart-k155-2.musicxml",
         "gt/gt-p1-mozart-k155-2.musicxml",
         "images/rwp03-mozart-k155-2.jpg",
+        "k155134a",
         "rwp03-mozart-k155-2",
         "rwp03-mozart-k155-2.jpg"
       ],
@@ -76683,6 +76729,7 @@
       ],
       "opus_catalog_keys": [
         "k155",
+        "k155134a",
         "kv155"
       ],
       "title_trigrams": [
@@ -99980,11 +100027,13 @@
       "category": "HWM",
       "source_paths": [
         "clean/hw-mozart-k421.png",
+        "greg_survey_7294793",
         "gt-p1-hw-mozart-k421",
         "gt-p1-hw-mozart-k421.musicxml",
         "gt/gt-p1-hw-mozart-k421.musicxml",
         "hw-mozart-k421",
-        "hw-mozart-k421.png"
+        "hw-mozart-k421.png",
+        "k421417b"
       ],
       "source_sha256": {
         "full": "0b9ae72dd08e3cb9a8bd59028db88da0ba1cf1e671c8ecc9e6fd08e15ac2e020",
@@ -100021,6 +100070,7 @@
       "opus_catalog_keys": [
         "k417b",
         "k421",
+        "k421417b",
         "kv417b",
         "kv421",
         "op10"
@@ -100205,11 +100255,13 @@
       "work_id": "work-hw-mozart-k421",
       "category": "HWM",
       "source_paths": [
+        "greg_survey_7294793",
         "gt-p1-hw-mozart-k421",
         "gt-p1-hw-mozart-k421.musicxml",
         "gt/gt-p1-hw-mozart-k421.musicxml",
         "hw-mozart-k421",
         "hw-mozart-k421.png",
+        "k421417b",
         "photo/hw-mozart-k421.png"
       ],
       "source_sha256": {
@@ -100247,6 +100299,7 @@
       "opus_catalog_keys": [
         "k417b",
         "k421",
+        "k421417b",
         "kv417b",
         "kv421",
         "op10"
@@ -102086,9 +102139,11 @@
       "category": "CDR",
       "source_paths": [
         "clean/mozart-k155-2.png",
+        "greg_survey_12113164",
         "gt-p1-mozart-k155-2",
         "gt-p1-mozart-k155-2.musicxml",
         "gt/gt-p1-mozart-k155-2.musicxml",
+        "k155134a",
         "mozart-k155-2",
         "mozart-k155-2.png"
       ],
@@ -102122,6 +102177,7 @@
       ],
       "opus_catalog_keys": [
         "k155",
+        "k155134a",
         "kv155"
       ],
       "title_trigrams": [
@@ -102279,9 +102335,11 @@
       "work_id": "work-mozart-k155-2",
       "category": "RWP",
       "source_paths": [
+        "greg_survey_12113164",
         "gt-p1-mozart-k155-2",
         "gt-p1-mozart-k155-2.musicxml",
         "gt/gt-p1-mozart-k155-2.musicxml",
+        "k155134a",
         "mozart-k155-2",
         "mozart-k155-2.png",
         "photo/mozart-k155-2.png"
@@ -102316,6 +102374,7 @@
       ],
       "opus_catalog_keys": [
         "k155",
+        "k155134a",
         "kv155"
       ],
       "title_trigrams": [
@@ -106991,5 +107050,11 @@
       "dhash_bilin_rl": "fc9a9288bab2e6fe",
       "phash_dct": "95802f973bc62b95"
     }
+  ],
+  "work_ids": [
+    "greg_survey_12113164",
+    "greg_survey_7294793",
+    "polona_OTA3MjMwMzU",
+    "xml_d26181a28490e480"
   ]
 }
