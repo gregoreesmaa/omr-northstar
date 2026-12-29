@@ -1528,6 +1528,40 @@ class TestCERBugFixesAndInvariants(unittest.TestCase):
         res_g = align_and_score_cer(g2, g1)
         self.assertLess(res_g.a_state, 1.0)
 
+    def test_runaway_part_and_measure_explosion_fast_fails_as_repetition_loop(self) -> None:
+        """Pathological >64-part or >600-measure runaway loop XMLs short-circuit alignment in <1s."""
+        import time
+
+        gt = parse_musicxml(
+            _wrap_partwise(
+                '<measure number="1">'
+                "<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>"
+                + _note_xml("C", 4, 4)
+                + "</measure>"
+            )
+        )
+        part_list = "".join(f'<score-part id="P{i}"><part-name>P{i}</part-name></score-part>' for i in range(1, 201))
+        parts_body = "".join(
+            f'<part id="P{i}"><measure number="1"><attributes><divisions>1</divisions></attributes>'
+            + _note_xml("C", 4, 4)
+            + "</measure></part>"
+            for i in range(1, 201)
+        )
+        runaway_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<score-partwise version="3.1">'
+            f"<part-list>{part_list}</part-list>"
+            f"{parts_body}"
+            "</score-partwise>"
+        )
+        t0 = time.perf_counter()
+        pred = parse_musicxml(runaway_xml)
+        res = align_and_score_cer(pred, gt)
+        dt = time.perf_counter() - t0
+        self.assertLess(dt, 1.0)
+        self.assertTrue(res.has_repetition_loop)
+        self.assertEqual(res.s_note, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

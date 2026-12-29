@@ -3809,9 +3809,21 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
     # m_pred or trigger false structural_collapse (negative-control & tacet GT
     # pages with gt_eff.total_notes == 0 keep pred unpruned).
     pred_eff = _prune_empty_gt_parts(pred) if gt_eff.total_notes > 0 else pred
-    alignment, part_match_map = _align_parts_and_measures(
-        pred_eff.measures, gt_eff.measures, gap_penalty=0.25
+    n_pred_base_parts = len({_base_part_id(pid) for pid in pred_eff.parts})
+    n_gt_base_parts = len({_base_part_id(pid) for pid in gt_eff.parts})
+    is_runaway_explosion = (
+        n_pred_base_parts > max(64, 6 * max(1, n_gt_base_parts))
+        or len(pred_eff.measures) > max(600, 8 * max(1, len(gt_eff.measures)))
     )
+    if is_runaway_explosion:
+        alignment = [(i, None) for i in range(len(pred_eff.measures))] + [
+            (None, j) for j in range(len(gt_eff.measures))
+        ]
+        part_match_map = {}
+    else:
+        alignment, part_match_map = _align_parts_and_measures(
+            pred_eff.measures, gt_eff.measures, gap_penalty=0.25
+        )
 
     gt_total_notes = gt_eff.total_notes
     gt_part_lengths: dict[str, int] = Counter(m.part_id for m in gt_eff.measures)
@@ -4818,11 +4830,15 @@ def align_and_score_cer(pred: CERScore, gt: CERScore) -> CERAlignmentResult:
             if (sys_matched / sys_gt_notes) < 0.15:
                 k_dropped += 1
 
-    rep_loop = _has_repetition_loop(
-        pred_eff.measures,
-        gt_eff.measures,
-        alignment=alignment,
-        part_match_map=part_match_map,
+    rep_loop = (
+        True
+        if is_runaway_explosion
+        else _has_repetition_loop(
+            pred_eff.measures,
+            gt_eff.measures,
+            alignment=alignment,
+            part_match_map=part_match_map,
+        )
     )
 
     # Layer 3 8-bucket error taxonomy percentages
