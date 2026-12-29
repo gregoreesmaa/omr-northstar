@@ -53,10 +53,11 @@ docker run --rm \
 
 - **Supported Input Formats:** PNG (1-bit, 8-bit grayscale, 24-bit RGB), JPEG, TIFF (single- or multi-page), and PDF (when provided, canonical rasterized PNG/TIFF pages are always supplied alongside so systems are not forced to bundle a specific PDF renderer).
 - **Multi-Page Sequence Contract:** For `mode = "multi_page_sequence"`, `files` are strictly ordered (`page_index_in_work = 1..k`). Systems may emit either a single combined multi-page `<item_id>.musicxml` (with explicit `<print new-page="yes"/>` breaks) OR per-page files (`<item_id>_p01.musicxml`, ..., `<item_id>_p0k.musicxml`); the harness canonicalizes both into the same multi-page CER graph.
-- **EXIF & DPI Policy:**
+- **EXIF, DPI & Native-Resolution Delivery Policy:**
   - Standard pages have EXIF orientation pre-applied and stripped (upright pixel arrays).
   - Family `3B` Orientation Traps bake `90°`, `180°`, or `270°` rotations directly into pixel arrays with stripped/neutral EXIF so models cannot read camera orientation tags.
   - Physical DPI headers are omitted or neutralized to prevent domain leakage (`CDR` vs `ALS` vs `RWP`).
+  - **Native-Resolution Delivery & Ban on Harness Pre-Downscaling:** The harness MUST deliver unmodified native-resolution pixel arrays (`0.2 MP` web/mobile crops through `24–48+ MP` raw smartphone captures and `600 DPI` archival/orchestral scans) directly to the submitted container with zero benchmark-side `max_dim` clamping or oracle resolution normalization. Any resolution adaptation (tiling, mipmapping, routing, or learned gauge scaling) MUST execute strictly inside the submitted black-box runtime within the declared memory and latency envelope.
 
 ### 1.3 Output Naming & Negative-Control Rejection Contract
 For each `item_id` in `items.json`, the container writes:
@@ -77,6 +78,7 @@ For each `item_id` in `items.json`, the container writes:
 ### 2.2 Zero Oracle Routing Enforcement
 - Submissions MUST run a **single unified pipeline** across all 4 domains (`CDR`, `ALS`, `RWP`, `HWM`), 6 complexity tiers (`T0`–`T5`), and 4 visual severity levels (`V1`–`V4`).
 - Learned internal routing/classification from raw pixels is explicitly **permitted**.
+- **Native-Resolution Delivery & Ban on Harness Pre-Downscaling:** External harness wrappers may NOT pre-downscale (`max_dim`-clamp), pre-crop, or oracle-normalize pixel arrays before passing them to the submission; all resolution adaptation belongs strictly inside the black-box runtime within the declared memory/latency envelope.
 - Conditioning on filenames, file sizes, EXIF tags, or manual per-domain model selection is strictly **prohibited**; the sealed harness anonymizes all `item_id` filenames into opaque hashes (`item_0001.png` ... `item_0504.png`) before mounting `/input`.
 
 ### 2.3 Deterministic Timeouts & Hardware/Memory Disclosure

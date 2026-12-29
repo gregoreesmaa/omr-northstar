@@ -543,6 +543,21 @@ class TestValidateV03Fields(unittest.TestCase):
         ok["provenance"]["human_agreement_f1"] = 0.96
         self.assertEqual(validate_page_records([ok]), [])
 
+        for bucket in (
+            "dpi_72_110",
+            "dpi_115_145",
+            "dpi_150_185",
+            "dpi_190_240",
+            "dpi_250_300",
+            "dpi_gt_300",
+            "sensor_24_48mp",
+        ):
+            self.assertEqual(
+                validate_page_records([_make_valid_page_record(dpi_bucket=bucket)]),
+                [],
+                f"Expected dpi_bucket={bucket!r} to be valid",
+            )
+
         bad_esb = _make_valid_page_record(era_sub_bucket="18c_early")
         self.assertTrue(any("era_sub_bucket" in e for e in validate_page_records([bad_esb])))
 

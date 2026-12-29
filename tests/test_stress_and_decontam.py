@@ -23,9 +23,12 @@ from omr_northstar.stress import (
     DPI_SCALE_BUCKETS,
     ENGRAVING_MICRO_FAMILIES,
     JPEG_QUALITY_BANDS,
+    RESOLUTION_INVARIANCE_MAX_DROP,
     TUPLET_STYLE_VARIANTS,
     ImageBuffer,
+    ResolutionInvarianceTrapResult,
     apply_visual_stress,
+    evaluate_resolution_invariance_trap,
     generate_counterfactual_musicxml,
     generate_engraving_micro_variance_trap_musicxml,
     generate_ostinato_trap_musicxml,
@@ -275,6 +278,98 @@ class TestStressScorers(unittest.TestCase):
 
         fail_fp = score_annotation_invariance(0.95, 0.94, 0.01)
         self.assertFalse(fail_fp.passed)
+
+    def test_dpi_scale_buckets_native_resolution_entries(self) -> None:
+        self.assertEqual(DPI_SCALE_BUCKETS["dpi_72_110"], (72, 110, 0.3000))
+        self.assertEqual(DPI_SCALE_BUCKETS["dpi_115_145"], (115, 145, 0.4333))
+        self.assertEqual(DPI_SCALE_BUCKETS["dpi_150_185"], (150, 185, 0.5600))
+        self.assertEqual(DPI_SCALE_BUCKETS["dpi_190_240"], (190, 240, 0.7167))
+        self.assertEqual(DPI_SCALE_BUCKETS["dpi_250_300"], (250, 300, 0.9167))
+        self.assertEqual(DPI_SCALE_BUCKETS["dpi_gt_300"], (320, 600, 1.5000))
+        self.assertEqual(DPI_SCALE_BUCKETS["sensor_24_48mp"], (450, 900, 2.0000))
+
+    def test_resolution_invariance_trap_pass_fail_and_validation(self) -> None:
+        self.assertAlmostEqual(RESOLUTION_INVARIANCE_MAX_DROP, 0.03)
+
+        # Pass case: exact 0.03 low-MP drop boundary, slight high-MP gain clamped to 0.0, zero CF
+        ok = evaluate_resolution_invariance_trap(
+            [0.95, 0.95],
+            [0.92, 0.92],
+            [0.96, 0.95],
+            high_mp_cfs=[False, False],
+        )
+        self.assertIsInstance(ok, ResolutionInvarianceTrapResult)
+        self.assertTrue(ok.passed)
+        self.assertAlmostEqual(ok.mean_anchor_q, 0.95, places=6)
+        self.assertAlmostEqual(ok.mean_low_mp_q, 0.92, places=6)
+        self.assertAlmostEqual(ok.mean_high_mp_q, 0.955, places=6)
+        self.assertAlmostEqual(ok.low_mp_drop, 0.03, places=6)
+        self.assertAlmostEqual(ok.high_mp_drop, 0.0, places=6)
+        self.assertEqual(ok.high_mp_cfr, 0.0)
+        self.assertEqual(ok.gate_failures, ())
+
+        # Default high_mp_cfs=None implies zero catastrophic failures
+        ok_default_cf = evaluate_resolution_invariance_trap([0.90], [0.89], [0.88])
+        self.assertTrue(ok_default_cf.passed)
+        self.assertEqual(ok_default_cf.high_mp_cfr, 0.0)
+
+        # Low-MP Nyquist collapse fail case
+        fail_low = evaluate_resolution_invariance_trap(
+            [0.95, 0.95],
+            [0.88, 0.90],
+            [0.94, 0.94],
+            high_mp_cfs=[False, False],
+        )
+        self.assertFalse(fail_low.passed)
+        self.assertAlmostEqual(fail_low.low_mp_drop, 0.06, places=6)
+        self.assertAlmostEqual(fail_low.high_mp_drop, 0.01, places=6)
+        self.assertEqual(len(fail_low.gate_failures), 1)
+        self.assertIn("low_mp_drop", fail_low.gate_failures[0])
+
+        # High-MP quality drop fail case without CF
+        fail_high_drop = evaluate_resolution_invariance_trap(
+            [0.95, 0.95],
+            [0.94, 0.94],
+            [0.90, 0.90],
+        )
+        self.assertFalse(fail_high_drop.passed)
+        self.assertAlmostEqual(fail_high_drop.high_mp_drop, 0.05, places=6)
+        self.assertEqual(len(fail_high_drop.gate_failures), 1)
+        self.assertIn("high_mp_drop", fail_high_drop.gate_failures[0])
+
+        # High-MP OOM catastrophic failure (CF) fail case even with zero quality drop
+        fail_oom = evaluate_resolution_invariance_trap(
+            [0.95, 0.95],
+            [0.95, 0.95],
+            [0.95, 0.95],
+            high_mp_cfs=[False, True],
+        )
+        self.assertFalse(fail_oom.passed)
+        self.assertAlmostEqual(fail_oom.high_mp_cfr, 0.5, places=6)
+        self.assertEqual(len(fail_oom.gate_failures), 1)
+        self.assertIn("high_mp_cfr", fail_oom.gate_failures[0])
+
+        # Validation error cases
+        with self.assertRaises(ValueError):
+            evaluate_resolution_invariance_trap([], [], [])
+        with self.assertRaises(ValueError):
+            evaluate_resolution_invariance_trap([0.9], [0.9, 0.8], [0.9])
+        with self.assertRaises(ValueError):
+            evaluate_resolution_invariance_trap([0.9, 0.9], [0.9, 0.9], [0.9, 0.9], high_mp_cfs=[False])
+        with self.assertRaises(ValueError):
+            evaluate_resolution_invariance_trap([0.9], [0.9], [0.9], high_mp_cfs=[1])  # type: ignore[list-item]
+        with self.assertRaises(ValueError):
+            evaluate_resolution_invariance_trap([math.nan], [0.9], [0.9])
+        with self.assertRaises(ValueError):
+            evaluate_resolution_invariance_trap([0.9], [1.05], [0.9])
+        with self.assertRaises(ValueError):
+            evaluate_resolution_invariance_trap([0.9], [0.9], [-0.01])
+        with self.assertRaises(ValueError):
+            evaluate_resolution_invariance_trap([True], [0.9], [0.9])  # type: ignore[list-item]
+        with self.assertRaises(ValueError):
+            evaluate_resolution_invariance_trap([0.9], [0.9], [0.9], max_drop=-0.01)
+        with self.assertRaises(ValueError):
+            evaluate_resolution_invariance_trap([0.9], [0.9], [0.9], max_drop=True)  # type: ignore[arg-type]
 
 
 class TestParametricTrapGenerators(unittest.TestCase):

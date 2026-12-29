@@ -45,7 +45,15 @@ VALID_ERA_SUB_BUCKETS: frozenset[str] = frozenset(
     {"<=18c", "19c", "early_20c_1900_1959", "contemporary_1960_2026"}
 )
 VALID_DPI_BUCKETS: frozenset[str] = frozenset(
-    {"dpi_115_145", "dpi_150_185", "dpi_190_240", "dpi_250_300", "dpi_gt_300"}
+    {
+        "dpi_72_110",
+        "dpi_115_145",
+        "dpi_150_185",
+        "dpi_190_240",
+        "dpi_250_300",
+        "dpi_gt_300",
+        "sensor_24_48mp",
+    }
 )
 VALID_PAIRED_PROTOCOLS: frozenset[str] = frozenset({"A", "B", "C", "D1", "D2", "D3", "E"})
 VALID_GT_VERIFICATION: frozenset[str] = frozenset(

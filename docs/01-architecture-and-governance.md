@@ -88,9 +88,10 @@ Full container execution details are specified in [`docs/06-submission-and-harne
    - Single-page-only systems may still run by emitting independent per-page outputs, which are evaluated normally on single-page metrics and scored strictly on cross-page continuity (`S_cont` and `3C`).
 2. **Supported Input File Formats:**
    - **PNG** (lossless 1-bit, 8-bit grayscale, or 24-bit RGB), **JPEG** (camera/recompressed captures), **TIFF** (single-page or multi-page lossless/CCITT archival scans), and **PDF** (optional born-digital/archival wrapper; the sealed harness always provides canonical rasterized PNG/TIFF/JPEG inputs alongside any PDF wrapper so systems never depend on proprietary PDF libraries).
-3. **DPI & EXIF Rules:**
+3. **DPI, EXIF & Native-Resolution Delivery Rules:**
    - **Zero Oracle Metadata:** Ground-truth DPI, staff-space height, domain tags (`CDR`/`ALS`/`RWP`/`HWM`), complexity tier, visual severity, staff counts, and instrumentation are **never** provided to the model at inference time.
    - **EXIF Orientation Normalization:** For all standard corpus pages, EXIF orientation tags are applied and stripped prior to delivery so pixels are stored upright. **Exception — Family `3B` Orientation Traps:** Intentional `90°`, `180°`, and `270°` rotations are baked directly into the pixel array with neutral/absent EXIF headers so systems must perform genuine visual orientation detection rather than reading camera metadata.
+   - **Native-Resolution Delivery & Ban on Harness Pre-Downscaling:** Evaluation harnesses MUST deliver unmodified native-resolution pixel arrays (`0.2 MP` web/mobile crops through `24–48+ MP` raw smartphone captures and `600 DPI` archival/orchestral scans) directly to the system under test with **zero** benchmark-side `max_dim` clamping, pre-downscaling, or oracle resolution normalization. All resolution selection, tiling, mipmapping, or learned gauge scaling belongs strictly inside the submitted OMR system's own black-box runtime within the declared memory and latency envelope.
 
 ---
 

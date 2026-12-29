@@ -33,15 +33,19 @@ ANNOTATION_DELTA_F1_MAX = 0.03
 ANNOTATION_FALSE_NOTE_RATE_MAX = 0.005
 CAPTURE_STRESS_MAX_DROP = 0.05
 ENGRAVING_STRESS_MAX_DROP = 0.03
+RESOLUTION_INVARIANCE_MAX_DROP = 0.03
 
 PERTURBATION_STAGES: tuple[str, ...] = ("capture", "engraving_ink")
 
 # (min_dpi, max_dpi, scale_factor_relative_to_300dpi)
 DPI_SCALE_BUCKETS: dict[str, tuple[int, int, float]] = {
+    "dpi_72_110": (72, 110, 0.3000),
     "dpi_115_145": (115, 145, 0.4333),
     "dpi_150_185": (150, 185, 0.5600),
     "dpi_190_240": (190, 240, 0.7167),
     "dpi_250_300": (250, 300, 0.9167),
+    "dpi_gt_300": (320, 600, 1.5000),
+    "sensor_24_48mp": (450, 900, 2.0000),
 }
 
 # Controlled JPEG quality bands: (min_q, max_q)
@@ -172,6 +176,20 @@ class AnnotationInvarianceResult:
 
     delta_f1: float
     false_note_rate: float
+    passed: bool
+    gate_failures: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class ResolutionInvarianceTrapResult:
+    """Result of Pillar 2 Native-Resolution Scale-Invariance evaluation."""
+
+    mean_anchor_q: float
+    mean_low_mp_q: float
+    mean_high_mp_q: float
+    low_mp_drop: float
+    high_mp_drop: float
+    high_mp_cfr: float
     passed: bool
     gate_failures: tuple[str, ...] = field(default_factory=tuple)
 
@@ -495,6 +513,98 @@ def score_annotation_invariance(
     return AnnotationInvarianceResult(
         delta_f1=delta_f1,
         false_note_rate=false_note_rate,
+        passed=len(failures) == 0,
+        gate_failures=tuple(failures),
+    )
+
+
+def evaluate_resolution_invariance_trap(
+    anchor_qs: Sequence[float],
+    low_mp_qs: Sequence[float],
+    high_mp_qs: Sequence[float],
+    *,
+    high_mp_cfs: Sequence[bool] | None = None,
+    max_drop: float = RESOLUTION_INVARIANCE_MAX_DROP,
+) -> ResolutionInvarianceTrapResult:
+    """Evaluate Pillar 2 native-resolution scale-invariance across low- and high-MP inputs.
+
+    All scores and ``max_drop`` use the unit ``[0.0, 1.0]`` scale consistent with
+    other trap evaluators in this module.
+
+    Gates:
+      - low_mp_drop <= max_drop
+      - high_mp_drop <= max_drop
+      - high_mp_cfr == 0.0 (zero OOM/timeout catastrophic failures on 24-48 MP inputs)
+    """
+    n = len(anchor_qs)
+    if n == 0:
+        raise ValueError("Score sequences must be non-empty.")
+    if len(low_mp_qs) != n or len(high_mp_qs) != n:
+        raise ValueError(
+            "anchor_qs, low_mp_qs, and high_mp_qs must have equal length."
+        )
+    if high_mp_cfs is not None and len(high_mp_cfs) != n:
+        raise ValueError("high_mp_cfs must have the same length as anchor_qs.")
+    if (
+        isinstance(max_drop, bool)
+        or not isinstance(max_drop, (int, float))
+        or not (math.isfinite(float(max_drop)) and 0.0 <= float(max_drop) <= 1.0)
+    ):
+        raise ValueError("max_drop must be a finite float in [0.0, 1.0].")
+    max_drop_f = float(max_drop)
+
+    def _validate_unit_scores(seq: Sequence[float], name: str) -> list[float]:
+        out: list[float] = []
+        for idx, raw in enumerate(seq):
+            if (
+                isinstance(raw, bool)
+                or not isinstance(raw, (int, float))
+                or not (math.isfinite(float(raw)) and 0.0 <= float(raw) <= 1.0)
+            ):
+                raise ValueError(
+                    f"{name}[{idx}] must be a finite float in [0.0, 1.0], got {raw!r}."
+                )
+            out.append(float(raw))
+        return out
+
+    anchor_vals = _validate_unit_scores(anchor_qs, "anchor_qs")
+    low_vals = _validate_unit_scores(low_mp_qs, "low_mp_qs")
+    high_vals = _validate_unit_scores(high_mp_qs, "high_mp_qs")
+
+    if high_mp_cfs is None:
+        high_mp_cfr = 0.0
+    else:
+        cf_count = 0
+        for idx, cf in enumerate(high_mp_cfs):
+            if not isinstance(cf, bool):
+                raise ValueError(
+                    f"high_mp_cfs[{idx}] must be a bool, got {cf!r}."
+                )
+            if cf:
+                cf_count += 1
+        high_mp_cfr = cf_count / n
+
+    mean_anchor_q = sum(anchor_vals) / n
+    mean_low_mp_q = sum(low_vals) / n
+    mean_high_mp_q = sum(high_vals) / n
+    low_mp_drop = max(0.0, mean_anchor_q - mean_low_mp_q)
+    high_mp_drop = max(0.0, mean_anchor_q - mean_high_mp_q)
+
+    failures: list[str] = []
+    if low_mp_drop > max_drop_f + _EPS:
+        failures.append(f"low_mp_drop={low_mp_drop:.4f} > {max_drop_f:.4f}")
+    if high_mp_drop > max_drop_f + _EPS:
+        failures.append(f"high_mp_drop={high_mp_drop:.4f} > {max_drop_f:.4f}")
+    if high_mp_cfr > 0.0 + _EPS:
+        failures.append(f"high_mp_cfr={high_mp_cfr:.4f} > 0.0")
+
+    return ResolutionInvarianceTrapResult(
+        mean_anchor_q=mean_anchor_q,
+        mean_low_mp_q=mean_low_mp_q,
+        mean_high_mp_q=mean_high_mp_q,
+        low_mp_drop=low_mp_drop,
+        high_mp_drop=high_mp_drop,
+        high_mp_cfr=high_mp_cfr,
         passed=len(failures) == 0,
         gate_failures=tuple(failures),
     )
