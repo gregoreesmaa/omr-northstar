@@ -94,8 +94,8 @@
     },
     "dpi_bucket": {
       "type": ["string", "null"],
-      "enum": ["dpi_115_145", "dpi_150_185", "dpi_190_240", "dpi_250_300", "dpi_gt_300", null],
-      "description": "Optional source resolution / DPI stratification bucket."
+      "enum": ["dpi_72_110", "dpi_115_145", "dpi_150_185", "dpi_190_240", "dpi_250_300", "dpi_gt_300", "sensor_24_48mp", null],
+      "description": "Optional source resolution / DPI / raw megapixel sensor stratification bucket."
     },
     "capture_artifacts": {
       "type": "array",
